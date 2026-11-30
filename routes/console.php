@@ -9,6 +9,6 @@ Artisan::command('inspire', function () {
 })->purpose('Display an inspiring quote');
 Schedule::command('ruangan:update-status')
     ->everyMinute();
-Schedule::command('surat-masuk:proses-pengingat')
+Schedule::command('penugasan:kirim-reminder')
     ->everyMinute()
     ->withoutOverlapping();

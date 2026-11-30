@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Services\GoogleDriveService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Validation\ValidationException;
 use Illuminate\Auth\Access\AuthorizationException;
@@ -116,6 +117,8 @@ class LaporanKegiatanController extends Controller
 
     public function store(Request $request)
     {
+        @set_time_limit(120);
+
         $user = $request->user();
 
         if ($user->role !== 'pegawai') {
@@ -151,65 +154,79 @@ class LaporanKegiatanController extends Controller
         ]);
 
         if ($validator->fails()) {
+            $firstError = $validator->errors()->first()
+                ?? 'Validasi laporan kegiatan gagal.';
+
             return response()->json([
                 'success' => false,
-                'message' => 'Validasi laporan kegiatan gagal.',
+                'message' => $firstError,
                 'errors' => $validator->errors()
             ], 422);
         }
 
         $validated = $validator->validated();
-        $filePaths = [];
+        $uploadedFiles = [];
 
         try {
-            $laporanId = DB::transaction(function () use (
-                $request,
+            // 1. Validasi awal sebelum upload Drive (hemat waktu & kuota jika tidak valid)
+            $penugasanAwal = DB::table('tb_penugasan')
+                ->where('id', $validated['penugasan_id'])
+                ->first();
+
+            if (!$penugasanAwal) {
+                throw ValidationException::withMessages([
+                    'penugasan_id' => ['Penugasan tidak ditemukan.']
+                ]);
+            }
+
+            if ((int) $penugasanAwal->ditugaskan_kepada !== (int) $user->id) {
+                throw new AuthorizationException(
+                    'Anda tidak berhak mengisi laporan penugasan ini.'
+                );
+            }
+
+            // Cek jika laporan sudah masuk (misal retry otomatis dari Android saat koneksi lambat)
+            $laporanSudahAda = DB::table('tb_laporan_kegiatan')
+                ->where('penugasan_id', $penugasanAwal->id)
+                ->first();
+
+            if ($laporanSudahAda) {
+                return response()->json([
+                    'success' => true,
+                    'message' => 'Laporan kegiatan dan dokumentasi berhasil disimpan.',
+                    'data' => $this->getDetailLaporan($laporanSudahAda->id)
+                ], 201);
+            }
+
+            if ($penugasanAwal->status !== 'proses') {
+                throw ValidationException::withMessages([
+                    'penugasan_id' => ['Penugasan tidak berada dalam status proses.']
+                ]);
+            }
+
+            // 2. Upload semua foto ke Google Drive DI LUAR transaksi database
+            $uploadedFiles = $this->uploadDokumenKeDrive($validated['dokumen']);
+
+            // 3. Simpan ke database dalam transaksi yang sangat singkat
+            $result = DB::transaction(function () use (
                 $user,
                 $validated,
-                &$filePaths
+                $uploadedFiles
             ) {
                 $penugasan = DB::table('tb_penugasan')
                     ->where('id', $validated['penugasan_id'])
                     ->lockForUpdate()
                     ->first();
 
-                if (!$penugasan) {
-                    throw ValidationException::withMessages([
-                        'penugasan_id' => ['Penugasan tidak ditemukan.']
-                    ]);
-                }
-
-                if ((int) $penugasan->ditugaskan_kepada !== (int) $user->id) {
-                    throw new AuthorizationException(
-                        'Anda tidak berhak mengisi laporan penugasan ini.'
-                    );
-                }
-
-                if ($penugasan->status !== 'proses') {
-                    throw ValidationException::withMessages([
-                        'penugasan_id' => ['Penugasan tidak berada dalam status proses.']
-                    ]);
-                }
-
-                $sudahAda = DB::table('tb_laporan_kegiatan')
+                $laporanExisting = DB::table('tb_laporan_kegiatan')
                     ->where('penugasan_id', $penugasan->id)
-                    ->exists();
-
-                if ($sudahAda) {
-                    throw ValidationException::withMessages([
-                        'penugasan_id' => ['Laporan untuk penugasan ini sudah pernah dibuat.']
-                    ]);
-                }
-
-                $kegiatan = DB::table('tb_kegiatan')
-                    ->where('id', $penugasan->kegiatan_id)
-                    ->lockForUpdate()
                     ->first();
 
-                if (!$kegiatan) {
-                    throw ValidationException::withMessages([
-                        'penugasan_id' => ['Kegiatan dari penugasan ini tidak ditemukan.']
-                    ]);
+                if ($laporanExisting) {
+                    return [
+                        'id' => $laporanExisting->id,
+                        'is_duplicate' => true
+                    ];
                 }
 
                 $now = now();
@@ -224,12 +241,20 @@ class LaporanKegiatanController extends Controller
                         'updated_at' => $now,
                     ]);
 
-                $this->simpanDokumen(
-                    $validated['dokumen'],
-                    $laporanId,
-                    $user->id,
-                    $filePaths
-                );
+                foreach ($uploadedFiles as $file) {
+                    DB::table('tb_dokumen_kegiatan')->insert([
+                        'laporan_kegiatan_id' => $laporanId,
+                        'diunggah_oleh' => $user->id,
+                        'nama_file' => $file['nama_file'],
+                        'path_file' => $file['file_id'],
+                        'mime_type' => $file['mime_type'],
+                        'ukuran_file' => $file['ukuran_file'],
+                        'latitude' => $file['latitude'],
+                        'longitude' => $file['longitude'],
+                        'created_at' => $now,
+                        'updated_at' => $now,
+                    ]);
+                }
 
                 DB::table('tb_penugasan')
                     ->where('id', $penugasan->id)
@@ -240,26 +265,47 @@ class LaporanKegiatanController extends Controller
 
                 $this->perbaruiStatusKegiatan($penugasan->kegiatan_id);
 
-                return $laporanId;
+                return [
+                    'id' => $laporanId,
+                    'is_duplicate' => false
+                ];
             });
+
+            // Jika ternyata duplikat karena request paralel bersamaan, hapus file Drive yang baru saja ter-upload
+            if ($result['is_duplicate']) {
+                $this->hapusDokumenDrive(array_column($uploadedFiles, 'file_id'));
+            } else {
+                $laporanId = $result['id'];
+                // Kirim WA setelah response HTTP dikirim ke Android agar Android tidak menunggu lama
+                app()->terminating(function () use ($laporanId) {
+                    try {
+                        $this->notifyKetuaTimLaporan($laporanId, 'tambah');
+                    } catch (Throwable $e) {
+                        report($e);
+                    }
+                });
+            }
 
             return response()->json([
                 'success' => true,
                 'message' => 'Laporan kegiatan dan dokumentasi berhasil disimpan.',
-                'data' => $this->getDetailLaporan($laporanId)
+                'data' => $this->getDetailLaporan($result['id'])
             ], 201);
 
         } catch (ValidationException $e) {
-            $this->hapusDokumenDrive($filePaths);
+            $this->hapusDokumenDrive(array_column($uploadedFiles, 'file_id'));
+
+            $firstError = collect($e->errors())->flatten()->first()
+                ?? 'Validasi laporan kegiatan gagal.';
 
             return response()->json([
                 'success' => false,
-                'message' => 'Validasi laporan kegiatan gagal.',
+                'message' => $firstError,
                 'errors' => $e->errors()
             ], 422);
 
         } catch (AuthorizationException $e) {
-            $this->hapusDokumenDrive($filePaths);
+            $this->hapusDokumenDrive(array_column($uploadedFiles, 'file_id'));
 
             return response()->json([
                 'success' => false,
@@ -267,7 +313,7 @@ class LaporanKegiatanController extends Controller
             ], 403);
 
         } catch (Throwable $e) {
-            $this->hapusDokumenDrive($filePaths);
+            $this->hapusDokumenDrive(array_column($uploadedFiles, 'file_id'));
 
             report($e);
 
@@ -280,6 +326,8 @@ class LaporanKegiatanController extends Controller
 
     public function update(Request $request, $id)
     {
+        @set_time_limit(120);
+
         $user = $request->user();
 
         if ($user->role !== 'pegawai') {
@@ -311,24 +359,32 @@ class LaporanKegiatanController extends Controller
         ]);
 
         if ($validator->fails()) {
+            $firstError = $validator->errors()->first()
+                ?? 'Validasi laporan kegiatan gagal.';
+
             return response()->json([
                 'success' => false,
-                'message' => 'Validasi laporan kegiatan gagal.',
+                'message' => $firstError,
                 'errors' => $validator->errors()
             ], 422);
         }
 
         $validated = $validator->validated();
-        $filePaths = [];
+        $uploadedFiles = [];
         $oldFilePaths = [];
 
         try {
+            // 1. Upload foto baru ke Google Drive sebelum masuk transaksi DB
+            if (array_key_exists('dokumen', $validated)) {
+                $uploadedFiles = $this->uploadDokumenKeDrive($validated['dokumen']);
+            }
+
+            // 2. Update database dalam transaksi singkat
             DB::transaction(function () use (
-                $request,
                 $user,
                 $id,
                 $validated,
-                &$filePaths,
+                $uploadedFiles,
                 &$oldFilePaths
             ) {
                 $laporan = DB::table('tb_laporan_kegiatan')
@@ -365,11 +421,6 @@ class LaporanKegiatanController extends Controller
                     );
                 }
 
-                DB::table('tb_kegiatan')
-                    ->where('id', $penugasan->kegiatan_id)
-                    ->lockForUpdate()
-                    ->first();
-
                 $now = now();
 
                 DB::table('tb_laporan_kegiatan')
@@ -392,12 +443,20 @@ class LaporanKegiatanController extends Controller
                         ->where('laporan_kegiatan_id', $id)
                         ->delete();
 
-                    $this->simpanDokumen(
-                        $validated['dokumen'],
-                        $id,
-                        $user->id,
-                        $filePaths
-                    );
+                    foreach ($uploadedFiles as $file) {
+                        DB::table('tb_dokumen_kegiatan')->insert([
+                            'laporan_kegiatan_id' => $id,
+                            'diunggah_oleh' => $user->id,
+                            'nama_file' => $file['nama_file'],
+                            'path_file' => $file['file_id'],
+                            'mime_type' => $file['mime_type'],
+                            'ukuran_file' => $file['ukuran_file'],
+                            'latitude' => $file['latitude'],
+                            'longitude' => $file['longitude'],
+                            'created_at' => $now,
+                            'updated_at' => $now,
+                        ]);
+                    }
                 }
 
                 DB::table('tb_penugasan')
@@ -410,10 +469,18 @@ class LaporanKegiatanController extends Controller
                 $this->perbaruiStatusKegiatan($penugasan->kegiatan_id);
             });
 
-            // Hapus foto lama setelah transaksi database berhasil
-            if (!empty($oldFilePaths)) {
-                $this->hapusDokumenDrive($oldFilePaths);
-            }
+            // 3. Hapus foto lama & kirim WA setelah response HTTP dikirim ke Android
+            $laporanId = (int) $id;
+            app()->terminating(function () use ($oldFilePaths, $laporanId) {
+                if (!empty($oldFilePaths)) {
+                    $this->hapusDokumenDrive($oldFilePaths);
+                }
+                try {
+                    $this->notifyKetuaTimLaporan($laporanId, 'edit');
+                } catch (Throwable $e) {
+                    report($e);
+                }
+            });
 
             return response()->json([
                 'success' => true,
@@ -422,16 +489,19 @@ class LaporanKegiatanController extends Controller
             ]);
 
         } catch (ValidationException $e) {
-            $this->hapusDokumenDrive($filePaths);
+            $this->hapusDokumenDrive(array_column($uploadedFiles, 'file_id'));
+
+            $firstError = collect($e->errors())->flatten()->first()
+                ?? 'Validasi laporan kegiatan gagal.';
 
             return response()->json([
                 'success' => false,
-                'message' => 'Validasi laporan kegiatan gagal.',
+                'message' => $firstError,
                 'errors' => $e->errors()
             ], 422);
 
         } catch (AuthorizationException $e) {
-            $this->hapusDokumenDrive($filePaths);
+            $this->hapusDokumenDrive(array_column($uploadedFiles, 'file_id'));
 
             return response()->json([
                 'success' => false,
@@ -439,7 +509,7 @@ class LaporanKegiatanController extends Controller
             ], 403);
 
         } catch (Throwable $e) {
-            $this->hapusDokumenDrive($filePaths);
+            $this->hapusDokumenDrive(array_column($uploadedFiles, 'file_id'));
 
             report($e);
 
@@ -462,12 +532,14 @@ class LaporanKegiatanController extends Controller
         }
 
         $filePaths = [];
+        $infoNotifikasi = null;
 
         try {
             DB::transaction(function () use (
                 $user,
                 $id,
-                &$filePaths
+                &$filePaths,
+                &$infoNotifikasi
             ) {
                 $laporan = DB::table('tb_laporan_kegiatan')
                     ->where('id', $id)
@@ -500,10 +572,7 @@ class LaporanKegiatanController extends Controller
                     );
                 }
 
-                DB::table('tb_kegiatan')
-                    ->where('id', $penugasan->kegiatan_id)
-                    ->lockForUpdate()
-                    ->first();
+                $infoNotifikasi = $this->getInfoNotifikasiLaporan((int) $id);
 
                 $dokumen = DB::table('tb_dokumen_kegiatan')
                     ->where('laporan_kegiatan_id', $id)
@@ -532,10 +601,18 @@ class LaporanKegiatanController extends Controller
                     ]);
             });
 
-            // Hapus foto Drive setelah transaksi berhasil
-            if (!empty($filePaths)) {
-                $this->hapusDokumenDrive($filePaths);
-            }
+            app()->terminating(function () use ($filePaths, $infoNotifikasi) {
+                if (!empty($filePaths)) {
+                    $this->hapusDokumenDrive($filePaths);
+                }
+                if ($infoNotifikasi) {
+                    try {
+                        $this->kirimPesanNotifikasiLaporan($infoNotifikasi, 'hapus');
+                    } catch (Throwable $e) {
+                        report($e);
+                    }
+                }
+            });
 
             return response()->json([
                 'success' => true,
@@ -566,49 +643,144 @@ class LaporanKegiatanController extends Controller
     }
 
     /**
-     * Menyimpan dokumentasi ke Google Drive.
-     * path_file berisi Google Drive File ID.
+     * ======================================================
+     * HELPER NOTIFIKASI WHATSAPP KE KETUA TIM
+     * ======================================================
      */
-    private function simpanDokumen(
-        array $dokumen,
-        int $laporanId,
-        int $userId,
-        array &$filePaths
-    ): void {
-        $googleDrive = app(GoogleDriveService::class);
+    private function getInfoNotifikasiLaporan(int $laporanId)
+    {
+        return DB::table('tb_laporan_kegiatan as l')
+            ->join('tb_penugasan as p', 'p.id', '=', 'l.penugasan_id')
+            ->join('tb_kegiatan as k', 'k.id', '=', 'p.kegiatan_id')
+            ->join('tb_tim as t', 't.id', '=', 'k.tim_id')
+            ->join('users as ketua', 'ketua.id', '=', 't.ketua_id')
+            ->join('users as pelapor', 'pelapor.id', '=', 'l.dilaporkan_oleh')
+            ->where('l.id', $laporanId)
+            ->select(
+                'l.catatan',
+                'l.tanggal_laporan',
+                'k.nama_kegiatan',
+                'k.lokasi',
+                't.nama_tim',
+                'ketua.name as nama_ketua',
+                'ketua.no_hp as no_hp_ketua',
+                'pelapor.name as nama_pelapor'
+            )
+            ->first();
+    }
 
-        foreach ($dokumen as $item) {
-            $foto = $item['foto'];
+    private function notifyKetuaTimLaporan(int $laporanId, string $aksi): void
+    {
+        $info = $this->getInfoNotifikasiLaporan($laporanId);
 
-            $fileId = $googleDrive->upload($foto);
+        if ($info) {
+            $this->kirimPesanNotifikasiLaporan($info, $aksi);
+        }
+    }
 
-            if (!$fileId) {
-                throw new \RuntimeException(
-                    'Gagal menyimpan foto dokumentasi ke Google Drive.'
-                );
+    private function kirimPesanNotifikasiLaporan($info, string $aksi): void
+    {
+        if (empty($info->no_hp_ketua)) {
+            return;
+        }
+
+        if ($aksi === 'tambah') {
+            $pesan = "*PEMBERITAHUAN LAPORAN KEGIATAN BARU*\n\n"
+                . "Halo *{$info->nama_ketua}* (Ketua {$info->nama_tim}),\n"
+                . "Pegawai *{$info->nama_pelapor}* telah mengirimkan laporan hasil kegiatan:\n\n"
+                . "• *Kegiatan:* {$info->nama_kegiatan}\n"
+                . "• *Lokasi:* {$info->lokasi}\n"
+                . "• *Catatan Laporan:* {$info->catatan}\n"
+                . "• *Status Penugasan:* Selesai\n\n"
+                . "Silakan buka aplikasi untuk meninjau laporan dan dokumentasi foto.";
+
+        } elseif ($aksi === 'edit') {
+            $pesan = "*PEMBERITAHUAN PERUBAHAN LAPORAN KEGIATAN*\n\n"
+                . "Halo *{$info->nama_ketua}* (Ketua {$info->nama_tim}),\n"
+                . "Pegawai *{$info->nama_pelapor}* telah memperbarui isi laporan hasil kegiatan:\n\n"
+                . "• *Kegiatan:* {$info->nama_kegiatan}\n"
+                . "• *Lokasi:* {$info->lokasi}\n"
+                . "• *Catatan Terbaru:* {$info->catatan}\n\n"
+                . "Silakan buka aplikasi untuk melihat pembaruan laporan.";
+
+        } elseif ($aksi === 'hapus') {
+            $pesan = "*PEMBERITAHUAN PENGHAPUSAN LAPORAN KEGIATAN*\n\n"
+                . "Halo *{$info->nama_ketua}* (Ketua {$info->nama_tim}),\n"
+                . "Pegawai *{$info->nama_pelapor}* telah menghapus laporan kegiatan berikut:\n\n"
+                . "• *Kegiatan:* {$info->nama_kegiatan}\n"
+                . "• *Lokasi:* {$info->lokasi}\n"
+                . "• *Status Penugasan:* Kembali menjadi Proses\n\n"
+                . "Pegawai terkait dapat menginput ulang laporan pada aplikasi.";
+        } else {
+            return;
+        }
+
+        $this->sendWhatsApp($info->no_hp_ketua, $pesan);
+    }
+
+    private function sendWhatsApp(string $target, string $message): void
+    {
+        try {
+            $token = env('FONNTE_API_KEY');
+            $url   = env('FONNTE_API_URL', 'https://api.fonnte.com/send');
+
+            if (empty($token) || empty($url)) {
+                return;
             }
 
-            // Dicatat untuk cleanup jika transaksi database gagal
-            $filePaths[] = $fileId;
+            $nomor = preg_replace('/[^0-9]/', '', $target);
+            if (str_starts_with($nomor, '0')) {
+                $nomor = '62' . substr($nomor, 1);
+            }
 
-            DB::table('tb_dokumen_kegiatan')->insert([
-                'laporan_kegiatan_id' => $laporanId,
-                'diunggah_oleh' => $userId,
-                'nama_file' => $foto->getClientOriginalName(),
-                'path_file' => $fileId,
-                'mime_type' => $foto->getMimeType(),
-                'ukuran_file' => $foto->getSize(),
-                'latitude' => $item['latitude'],
-                'longitude' => $item['longitude'],
-                'created_at' => now(),
-                'updated_at' => now(),
+            Http::withHeaders([
+                'Authorization' => $token,
+            ])->timeout(10)->post($url, [
+                'target'  => $nomor,
+                'message' => $message,
             ]);
+        } catch (Throwable $e) {
+            report($e);
         }
     }
 
     /**
-     * Menghapus file dari Google Drive.
+     * Mengunggah dokumen ke Google Drive di luar transaksi database.
      */
+    private function uploadDokumenKeDrive(array $dokumen): array
+    {
+        $googleDrive = app(GoogleDriveService::class);
+        $uploaded = [];
+
+        try {
+            foreach ($dokumen as $item) {
+                $foto = $item['foto'];
+                $fileId = $googleDrive->upload($foto);
+
+                if (!$fileId) {
+                    throw new \RuntimeException(
+                        'Gagal menyimpan foto dokumentasi ke Google Drive.'
+                    );
+                }
+
+                $uploaded[] = [
+                    'file_id' => $fileId,
+                    'nama_file' => $foto->getClientOriginalName(),
+                    'mime_type' => $foto->getMimeType(),
+                    'ukuran_file' => $foto->getSize(),
+                    'latitude' => $item['latitude'],
+                    'longitude' => $item['longitude'],
+                ];
+            }
+        } catch (Throwable $e) {
+            // Jika foto ke-2 gagal upload, hapus foto ke-1 yang sudah terlanjur masuk Drive
+            $this->hapusDokumenDrive(array_column($uploaded, 'file_id'));
+            throw $e;
+        }
+
+        return $uploaded;
+    }
+
     private function hapusDokumenDrive(array $fileIds): void
     {
         if (empty($fileIds)) {
@@ -626,7 +798,6 @@ class LaporanKegiatanController extends Controller
                 try {
                     $googleDrive->delete($fileId);
                 } catch (Throwable $e) {
-                    // Jangan membatalkan proses database karena gagal hapus Drive
                     report($e);
                 }
             }
@@ -635,33 +806,14 @@ class LaporanKegiatanController extends Controller
         }
     }
 
-    /**
-     * Preview gambar melalui Laravel.
-     * File Google Drive tetap privat.
-     */
     public function previewDokumen(Request $request, $id)
     {
         $user = $request->user();
 
         $query = DB::table('tb_dokumen_kegiatan as d')
-            ->join(
-                'tb_laporan_kegiatan as l',
-                'l.id',
-                '=',
-                'd.laporan_kegiatan_id'
-            )
-            ->join(
-                'tb_penugasan as p',
-                'p.id',
-                '=',
-                'l.penugasan_id'
-            )
-            ->join(
-                'tb_kegiatan as k',
-                'k.id',
-                '=',
-                'p.kegiatan_id'
-            )
+            ->join('tb_laporan_kegiatan as l', 'l.id', '=', 'd.laporan_kegiatan_id')
+            ->join('tb_penugasan as p', 'p.id', '=', 'l.penugasan_id')
+            ->join('tb_kegiatan as k', 'k.id', '=', 'p.kegiatan_id')
             ->where('d.id', $id)
             ->select(
                 'd.id',
@@ -731,10 +883,6 @@ class LaporanKegiatanController extends Controller
             ]);
     }
 
-    /**
-     * Mengambil metadata dokumen beserta URL preview.
-     * Google Drive File ID tidak dikirim ke aplikasi Android.
-     */
     private function getDokumen(int $laporanId)
     {
         return DB::table('tb_dokumen_kegiatan')
@@ -754,7 +902,7 @@ class LaporanKegiatanController extends Controller
             ->get()
             ->map(function ($item) {
                 $item->preview_url = request()->getSchemeAndHttpHost()
-    . '/api/laporan-kegiatan/dokumen/' . $item->id . '/preview';
+                    . '/api/laporan-kegiatan/dokumen/' . $item->id . '/preview';
 
                 return $item;
             });

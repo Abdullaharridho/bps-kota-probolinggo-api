@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Api;
 use App\Http\Controllers\Controller;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Validator;
 use Throwable;
 
@@ -34,6 +35,8 @@ class PenugasanController extends Controller
                     'p.status',
                     'p.catatan_penugasan',
                     'p.waktu_penugasan',
+                    'p.reminded_h1_day_at',
+                    'p.reminded_h1_hour_at',
                     'p.created_at',
                     'p.updated_at',
 
@@ -109,20 +112,10 @@ class PenugasanController extends Controller
         }
     }
 
-
     /**
      * ======================================================
      * DAFTAR PEGAWAI YANG TERSEDIA
      * ======================================================
-     *
-     * Digunakan untuk mengisi pilihan pegawai ketika
-     * Ketua Tim membuat atau mengubah penugasan.
-     *
-     * Parameter:
-     * - kegiatan_id
-     *
-     * Pegawai yang sudah ditugaskan pada kegiatan yang sama
-     * atau memiliki jadwal bentrok tidak akan ditampilkan.
      */
     public function pegawaiTersedia(Request $request)
     {
@@ -193,9 +186,6 @@ class PenugasanController extends Controller
                 ->get();
 
             $pegawaiTersedia = $anggotaTim->filter(function ($pegawai) use ($kegiatan) {
-
-                // Jangan tampilkan pegawai yang sudah ditugaskan
-                // pada kegiatan yang sedang dipilih.
                 if ($this->pegawaiSudahDitugaskanUntukKegiatan(
                     $pegawai->id,
                     $kegiatan->id
@@ -203,12 +193,10 @@ class PenugasanController extends Controller
                     return false;
                 }
 
-                // Jangan tampilkan pegawai yang jadwalnya bentrok.
                 return !$this->pegawaiMemilikiBentrok(
                     $pegawai->id,
                     $kegiatan
                 );
-
             })->values();
 
             return response()->json([
@@ -226,7 +214,6 @@ class PenugasanController extends Controller
             ], 500);
         }
     }
-
 
     /**
      * ======================================================
@@ -269,7 +256,6 @@ class PenugasanController extends Controller
             ], 500);
         }
     }
-
 
     /**
      * ======================================================
@@ -335,7 +321,6 @@ class PenugasanController extends Controller
                 $validated,
                 $user
             ) {
-
                 $kegiatan = DB::table('tb_kegiatan')
                     ->where('id', $validated['kegiatan_id'])
                     ->lockForUpdate()
@@ -362,8 +347,6 @@ class PenugasanController extends Controller
                     throw new \RuntimeException('BUKAN_ANGGOTA_TIM');
                 }
 
-                // Kunci baris pegawai agar pemeriksaan penugasan
-                // lebih aman ketika ada request bersamaan.
                 $pegawai = DB::table('users')
                     ->where('id', $validated['ditugaskan_kepada'])
                     ->lockForUpdate()
@@ -382,7 +365,6 @@ class PenugasanController extends Controller
                     throw new \RuntimeException('PENUGASAN_SUDAH_ADA');
                 }
 
-                // Pemeriksaan bentrok jadwal.
                 if ($this->pegawaiMemilikiBentrok(
                     $pegawai->id,
                     $kegiatan
@@ -399,6 +381,8 @@ class PenugasanController extends Controller
                     'status' => 'proses',
                     'catatan_penugasan' => $validated['catatan_penugasan'] ?? null,
                     'waktu_penugasan' => $now,
+                    'reminded_h1_day_at' => null,
+                    'reminded_h1_hour_at' => null,
                     'created_at' => $now,
                     'updated_at' => $now
                 ]);
@@ -415,6 +399,15 @@ class PenugasanController extends Controller
 
             $data = $this->getDetailPenugasan($penugasanId);
 
+            // Kirim notifikasi WhatsApp setelah response dikirim ke aplikasi
+            app()->terminating(function () use ($data) {
+                try {
+                    $this->notifyPegawaiPenugasanBaru($data);
+                } catch (Throwable $e) {
+                    report($e);
+                }
+            });
+
             return response()->json([
                 'success' => true,
                 'message' => 'Penugasan berhasil dibuat.',
@@ -422,7 +415,6 @@ class PenugasanController extends Controller
             ], 201);
 
         } catch (\RuntimeException $e) {
-
             $messages = [
                 'KEGIATAN_TIDAK_DITEMUKAN' => [
                     'Kegiatan tidak ditemukan.',
@@ -474,7 +466,6 @@ class PenugasanController extends Controller
         }
     }
 
-
     /**
      * ======================================================
      * UPDATE PENUGASAN
@@ -518,6 +509,9 @@ class PenugasanController extends Controller
                 ], 403);
             }
 
+            // Simpan ID pegawai lama sebelum di-update
+            $pegawaiIdLama = $penugasan->ditugaskan_kepada;
+
             $validator = Validator::make(
                 $request->all(),
                 [
@@ -560,7 +554,10 @@ class PenugasanController extends Controller
                 ], 422);
             }
 
+            $pegawaiDiganti = false;
+
             if (array_key_exists('ditugaskan_kepada', $validated)) {
+                $pegawaiDiganti = (int) $validated['ditugaskan_kepada'] !== (int) $pegawaiIdLama;
 
                 $memilikiLaporan = DB::table('tb_laporan_kegiatan')
                     ->where('penugasan_id', $id)
@@ -609,7 +606,6 @@ class PenugasanController extends Controller
                     ], 404);
                 }
 
-                // Bentuk kegiatan yang sedang diedit.
                 $kegiatanSaatIni = (object) [
                     'id' => $penugasan->kegiatan_id,
                     'tanggal_mulai' => $penugasan->tanggal_mulai,
@@ -619,7 +615,6 @@ class PenugasanController extends Controller
                     'jam_selesai' => $penugasan->jam_selesai
                 ];
 
-                // Abaikan penugasan yang sedang diedit.
                 if ($this->pegawaiMemilikiBentrok(
                     $pegawai->id,
                     $kegiatanSaatIni,
@@ -636,6 +631,12 @@ class PenugasanController extends Controller
 
             if (array_key_exists('ditugaskan_kepada', $validated)) {
                 $update['ditugaskan_kepada'] = $validated['ditugaskan_kepada'];
+
+                // Reset status reminder agar pegawai pengganti tetap mendapat pengingat H-1 hari & H-1 jam
+                if ($pegawaiDiganti) {
+                    $update['reminded_h1_day_at'] = null;
+                    $update['reminded_h1_hour_at'] = null;
+                }
             }
 
             if (array_key_exists('catatan_penugasan', $validated)) {
@@ -648,10 +649,25 @@ class PenugasanController extends Controller
                 ->where('id', $id)
                 ->update($update);
 
+            $data = $this->getDetailPenugasan($id);
+
+            // Kirim notifikasi WhatsApp jika penerima tugas diganti ke pegawai lain
+            if ($pegawaiDiganti) {
+                $pegawaiIdBaru = $validated['ditugaskan_kepada'];
+
+                app()->terminating(function () use ($data, $pegawaiIdLama, $pegawaiIdBaru) {
+                    try {
+                        $this->notifyPengalihanPenugasan($data, $pegawaiIdLama, $pegawaiIdBaru);
+                    } catch (Throwable $e) {
+                        report($e);
+                    }
+                });
+            }
+
             return response()->json([
                 'success' => true,
                 'message' => 'Penugasan berhasil diperbarui.',
-                'data' => $this->getDetailPenugasan($id)
+                'data' => $data
             ], 200);
 
         } catch (Throwable $e) {
@@ -663,7 +679,6 @@ class PenugasanController extends Controller
             ], 500);
         }
     }
-
 
     /**
      * ======================================================
@@ -715,7 +730,6 @@ class PenugasanController extends Controller
             }
 
             DB::transaction(function () use ($id, $penugasan) {
-
                 DB::table('tb_penugasan')
                     ->where('id', $id)
                     ->delete();
@@ -726,12 +740,10 @@ class PenugasanController extends Controller
 
                 if ($sisaPenugasan->isEmpty()) {
                     $statusKegiatan = 'baru';
-
                 } elseif ($sisaPenugasan->contains(function ($item) {
                     return $item->status !== 'selesai';
                 })) {
                     $statusKegiatan = 'proses';
-
                 } else {
                     $statusKegiatan = 'selesai';
                 }
@@ -759,15 +771,130 @@ class PenugasanController extends Controller
         }
     }
 
+    /**
+     * ======================================================
+     * HELPER NOTIFIKASI WHATSAPP
+     * ======================================================
+     */
+    private function getKontakPegawai($userId)
+    {
+        return DB::table('users')
+            ->where('id', $userId)
+            ->select('name', 'no_hp')
+            ->first();
+    }
+
+    private function formatWaktuKegiatan($penugasan): string
+    {
+        if (!empty($penugasan->jam_mulai) && !empty($penugasan->jam_selesai)) {
+            return "{$penugasan->jam_mulai} - {$penugasan->jam_selesai} WIB ({$penugasan->volume_jam} Jam)";
+        }
+
+        return "{$penugasan->volume_jam} Jam";
+    }
+
+    private function notifyPegawaiPenugasanBaru($penugasan)
+    {
+        if (!$penugasan) {
+            return;
+        }
+
+        $pegawai = $this->getKontakPegawai($penugasan->ditugaskan_kepada);
+
+        if (!$pegawai || empty($pegawai->no_hp)) {
+            return;
+        }
+
+        $catatan = !empty($penugasan->catatan_penugasan) ? $penugasan->catatan_penugasan : '-';
+        $waktu   = $this->formatWaktuKegiatan($penugasan);
+
+        $pesan = "*PEMBERITAHUAN PENUGASAN BARU*\n\n"
+            . "Halo *{$pegawai->name}*,\n"
+            . "Anda mendapatkan penugasan baru dari *{$penugasan->nama_pemberi_tugas}* (Ketua {$penugasan->nama_tim}):\n\n"
+            . "• *Kegiatan:* {$penugasan->nama_kegiatan}\n"
+            . "• *Lokasi:* {$penugasan->lokasi}\n"
+            . "• *Tanggal:* {$penugasan->tanggal_mulai} s/d {$penugasan->tanggal_selesai}\n"
+            . "• *Waktu/Volume:* {$waktu}\n"
+            . "• *Catatan:* {$catatan}\n\n"
+            . "Silakan buka aplikasi untuk melihat detail dan melaksanakan tugas.";
+
+        $this->sendWhatsApp($pegawai->no_hp, $pesan);
+    }
+
+    private function notifyPengalihanPenugasan($penugasan, $pegawaiIdLama, $pegawaiIdBaru)
+    {
+        if (!$penugasan) {
+            return;
+        }
+
+        $pegawaiLama = $this->getKontakPegawai($pegawaiIdLama);
+        $pegawaiBaru = $this->getKontakPegawai($pegawaiIdBaru);
+
+        $namaPegawaiBaru = $pegawaiBaru ? $pegawaiBaru->name : 'Pegawai lain';
+        $catatan         = !empty($penugasan->catatan_penugasan) ? $penugasan->catatan_penugasan : '-';
+        $waktu           = $this->formatWaktuKegiatan($penugasan);
+
+        // 1. Kirim pesan ke Pegawai sebelumnya
+        if ($pegawaiLama && !empty($pegawaiLama->no_hp)) {
+            $pesanPegawaiLama = "*PEMBERITAHUAN PENGALIHAN PENUGASAN*\n\n"
+                . "Halo *{$pegawaiLama->name}*,\n"
+                . "Penugasan berikut batal dibebankan kepada Anda dan telah dialihkan oleh Ketua Tim ke *{$namaPegawaiBaru}*:\n\n"
+                . "• *Kegiatan:* {$penugasan->nama_kegiatan}\n"
+                . "• *Tim:* {$penugasan->nama_tim}\n"
+                . "• *Lokasi:* {$penugasan->lokasi}\n"
+                . "• *Tanggal:* {$penugasan->tanggal_mulai} s/d {$penugasan->tanggal_selesai}\n\n"
+                . "Terima kasih atas perhatiannya.";
+
+            $this->sendWhatsApp($pegawaiLama->no_hp, $pesanPegawaiLama);
+        }
+
+        // 2. Kirim pesan ke Pegawai pengganti (yang baru)
+        if ($pegawaiBaru && !empty($pegawaiBaru->no_hp)) {
+            $pesanPegawaiBaru = "*PEMBERITAHUAN PENUGASAN DIALIHKAN*\n\n"
+                . "Halo *{$pegawaiBaru->name}*,\n"
+                . "Anda mendapatkan penugasan yang dialihkan oleh *{$penugasan->nama_pemberi_tugas}* (Ketua {$penugasan->nama_tim}):\n\n"
+                . "• *Kegiatan:* {$penugasan->nama_kegiatan}\n"
+                . "• *Lokasi:* {$penugasan->lokasi}\n"
+                . "• *Tanggal:* {$penugasan->tanggal_mulai} s/d {$penugasan->tanggal_selesai}\n"
+                . "• *Waktu/Volume:* {$waktu}\n"
+                . "• *Catatan:* {$catatan}\n\n"
+                . "Silakan buka aplikasi untuk melihat detail dan melaksanakan tugas.";
+
+            $this->sendWhatsApp($pegawaiBaru->no_hp, $pesanPegawaiBaru);
+        }
+    }
+
+    private function sendWhatsApp(string $target, string $message)
+    {
+        try {
+            $token = env('FONNTE_API_KEY');
+            $url   = env('FONNTE_API_URL', 'https://api.fonnte.com/send');
+
+            if (empty($token) || empty($url)) {
+                return;
+            }
+
+            // Normalisasi nomor HP (hapus karakter non-angka, ubah awalan 0 menjadi 62)
+            $nomor = preg_replace('/[^0-9]/', '', $target);
+            if (str_starts_with($nomor, '0')) {
+                $nomor = '62' . substr($nomor, 1);
+            }
+
+            Http::withHeaders([
+                'Authorization' => $token,
+            ])->timeout(10)->post($url, [
+                'target'  => $nomor,
+                'message' => $message,
+            ]);
+        } catch (Throwable $e) {
+            report($e);
+        }
+    }
 
     /**
      * ======================================================
      * CEK APAKAH PEGAWAI SUDAH DITUGASKAN PADA KEGIATAN
      * ======================================================
-     *
-     * Pemeriksaan ini tetap berlaku untuk semua status,
-     * agar satu pegawai tidak mendapat penugasan ganda
-     * pada kegiatan yang sama.
      */
     private function pegawaiSudahDitugaskanUntukKegiatan(
         $pegawaiId,
@@ -779,39 +906,16 @@ class PenugasanController extends Controller
             ->exists();
     }
 
-
     /**
      * ======================================================
      * PEMERIKSAAN BENTROK JADWAL PEGAWAI
      * ======================================================
-     *
-     * Aturan:
-     *
-     * 1. Hanya penugasan berstatus proses yang diperiksa.
-     *
-     * 2. Jika kegiatan baru memiliki volume >= 8 jam,
-     *    setiap penugasan aktif pada tanggal beririsan
-     *    dianggap bentrok.
-     *
-     * 3. Jika kegiatan baru memiliki volume < 8 jam:
-     *    - Penugasan lama dengan volume >= 8 jam
-     *      dianggap satu hari penuh.
-     *    - Penugasan lama dengan volume < 8 jam
-     *      diperiksa berdasarkan irisan jam.
-     *
-     * 4. Jika jam tidak tersedia, pemeriksaan dilakukan
-     *    secara konservatif sebagai satu hari penuh.
-     *
-     * 5. $excludePenugasanId digunakan saat update agar
-     *    penugasan yang sedang diedit tidak menghitung
-     *    dirinya sendiri sebagai bentrok.
      */
     private function pegawaiMemilikiBentrok(
         $pegawaiId,
         $kegiatan,
         $excludePenugasanId = null
     ): bool {
-
         $volumeBaru = (float) ($kegiatan->volume_jam ?? 0);
 
         $jamBaruTidakLengkap =
@@ -822,8 +926,6 @@ class PenugasanController extends Controller
             ->join('tb_kegiatan as k', 'k.id', '=', 'p.kegiatan_id')
             ->where('p.ditugaskan_kepada', $pegawaiId)
             ->where('p.status', 'proses')
-
-            // Tanggal kegiatan harus beririsan.
             ->where('k.tanggal_mulai', '<=', $kegiatan->tanggal_selesai)
             ->where('k.tanggal_selesai', '>=', $kegiatan->tanggal_mulai);
 
@@ -831,25 +933,14 @@ class PenugasanController extends Controller
             $query->where('p.id', '!=', $excludePenugasanId);
         }
 
-        // Kegiatan baru 8 jam atau lebih:
-        // setiap jadwal aktif pada tanggal yang beririsan bentrok.
         if ($volumeBaru >= 8 || $jamBaruTidakLengkap) {
             return $query->exists();
         }
 
         $query->where(function ($q) use ($kegiatan) {
-
-            // Penugasan lama 8 jam atau lebih dianggap
-            // menggunakan waktu satu hari penuh.
             $q->where('k.volume_jam', '>=', 8)
-
-                // Data jam yang tidak lengkap dianggap penuh
-                // agar tidak terjadi penugasan yang berisiko.
                 ->orWhereNull('k.jam_mulai')
                 ->orWhereNull('k.jam_selesai')
-
-                // Jika kedua kegiatan kurang dari 8 jam,
-                // periksa irisan jam.
                 ->orWhere(function ($jam) use ($kegiatan) {
                     $jam->where('k.volume_jam', '<', 8)
                         ->whereNotNull('k.jam_mulai')
@@ -861,7 +952,6 @@ class PenugasanController extends Controller
 
         return $query->exists();
     }
-
 
     /**
      * ======================================================
@@ -884,6 +974,8 @@ class PenugasanController extends Controller
                 'p.status',
                 'p.catatan_penugasan',
                 'p.waktu_penugasan',
+                'p.reminded_h1_day_at',
+                'p.reminded_h1_hour_at',
                 'p.created_at',
                 'p.updated_at',
 
@@ -898,13 +990,13 @@ class PenugasanController extends Controller
                 'k.status as status_kegiatan',
 
                 't.nama_tim',
+                't.ketua_id',
 
                 'penerima.name as nama_pegawai',
                 'pemberi.name as nama_pemberi_tugas'
             )
             ->first();
     }
-
 
     /**
      * ======================================================

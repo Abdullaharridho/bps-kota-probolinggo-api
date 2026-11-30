@@ -227,7 +227,7 @@ Route::middleware('auth:sanctum')->group(function () {
 // KHUSUS OPERATOR & SUPER ADMIN
 // ======================================================
 
-Route::middleware(['auth:sanctum', 'role:operator,super_admin'])->group(function () {
+Route::middleware(['auth:sanctum', 'role:operator,super_admin,pimpinan'])->group(function () {
 
     // MASTER DATA RUANGAN
 
