@@ -35,139 +35,148 @@ class PenugasanController extends Controller
                 ], 403);
             }
 
+            $jenisFilter = strtolower(trim((string) $request->query('jenis', '')));
+            $dataReguler = collect();
+            $dataTranslok = collect();
+
             // 1. QUERY PENUGASAN REGULER (tb_penugasan)
-            $queryReguler = DB::table('tb_penugasan as p')
-                ->join('tb_kegiatan as k', 'k.id', '=', 'p.kegiatan_id')
-                ->join('tb_tim as t', 't.id', '=', 'k.tim_id')
-                ->join('users as penerima', 'penerima.id', '=', 'p.ditugaskan_kepada')
-                ->join('users as pemberi', 'pemberi.id', '=', 'p.ditugaskan_oleh')
-                ->select(
-                    'p.id',
-                    'p.id as penugasan_id',
-                    DB::raw('NULL as translok_alokasi_id'),
-                    DB::raw('0 as is_translok'),
-                    'p.kegiatan_id',
-                    'p.ditugaskan_oleh',
-                    'p.ditugaskan_kepada',
-                    'p.status',
-                    'p.catatan_penugasan',
-                    'p.waktu_penugasan',
-                    'p.reminded_h1_day_at',
-                    'p.reminded_h1_hour_at',
-                    'p.created_at',
-                    'p.updated_at',
+            if ($jenisFilter === '' || $jenisFilter === 'reguler') {
+                $queryReguler = DB::table('tb_penugasan as p')
+                    ->join('tb_kegiatan as k', 'k.id', '=', 'p.kegiatan_id')
+                    ->join('tb_tim as t', 't.id', '=', 'k.tim_id')
+                    ->join('users as penerima', 'penerima.id', '=', 'p.ditugaskan_kepada')
+                    ->join('users as pemberi', 'pemberi.id', '=', 'p.ditugaskan_oleh')
+                    ->select(
+                        'p.id',
+                        DB::raw("'reguler' as jenis_penugasan"),
+                        'p.kegiatan_id',
+                        'p.ditugaskan_oleh',
+                        'p.ditugaskan_kepada',
+                        'p.status',
+                        'p.catatan_penugasan',
+                        'p.waktu_penugasan',
+                        'p.reminded_h1_day_at',
+                        'p.reminded_h1_hour_at',
+                        'p.created_at',
+                        'p.updated_at',
 
-                    'k.nama_kegiatan',
-                    'k.uraian_kegiatan',
-                    'k.lokasi',
-                    'k.tanggal_mulai',
-                    'k.tanggal_selesai',
-                    'k.volume_jam',
-                    'k.jam_mulai',
-                    'k.jam_selesai',
-                    'k.status as status_kegiatan',
+                        'k.nama_kegiatan',
+                        'k.uraian_kegiatan',
+                        'k.lokasi',
+                        'k.tanggal_mulai',
+                        'k.tanggal_selesai',
+                        'k.volume_jam',
+                        'k.jam_mulai',
+                        'k.jam_selesai',
+                        'k.status as status_kegiatan',
+                        'k.status_dinas',
 
-                    't.nama_tim',
+                        DB::raw('NULL as translok_master_id'),
+                        DB::raw('NULL as volume_translok'),
+                        DB::raw('NULL as disetujui_oleh'),
+                        DB::raw('NULL as disetujui_pada'),
 
-                    'penerima.name as nama_pegawai',
-                    'pemberi.name as nama_pemberi_tugas'
-                );
+                        't.nama_tim',
+                        'penerima.name as nama_pegawai',
+                        'pemberi.name as nama_pemberi_tugas'
+                    );
 
-            if ($role === 'ketua_tim') {
-                $queryReguler->where('t.ketua_id', $user->id);
-            } elseif ($role === 'pegawai') {
-                $queryReguler->where('p.ditugaskan_kepada', $user->id);
+                if ($role === 'ketua_tim') {
+                    $queryReguler->where('t.ketua_id', $user->id);
+                } elseif ($role === 'pegawai') {
+                    $queryReguler->where('p.ditugaskan_kepada', $user->id);
+                }
+
+                if ($request->filled('kegiatan_id')) {
+                    $queryReguler->where('p.kegiatan_id', $request->kegiatan_id);
+                }
+
+                if ($request->filled('status')) {
+                    $queryReguler->where('p.status', $request->status);
+                }
+
+                if ($request->filled('search')) {
+                    $search = $request->search;
+                    $queryReguler->where(function ($q) use ($search) {
+                        $q->where('k.nama_kegiatan', 'like', "%{$search}%")
+                            ->orWhere('k.lokasi', 'like', "%{$search}%")
+                            ->orWhere('t.nama_tim', 'like', "%{$search}%")
+                            ->orWhere('penerima.name', 'like', "%{$search}%");
+                    });
+                }
+
+                $dataReguler = $queryReguler->get();
             }
-
-            if ($request->filled('kegiatan_id')) {
-                $queryReguler->where('p.kegiatan_id', $request->kegiatan_id);
-            }
-
-            if ($request->filled('status')) {
-                $queryReguler->where('p.status', $request->status);
-            }
-
-            if ($request->filled('search')) {
-                $search = $request->search;
-                $queryReguler->where(function ($q) use ($search) {
-                    $q->where('k.nama_kegiatan', 'like', "%{$search}%")
-                        ->orWhere('k.lokasi', 'like', "%{$search}%")
-                        ->orWhere('t.nama_tim', 'like', "%{$search}%")
-                        ->orWhere('penerima.name', 'like', "%{$search}%");
-                });
-            }
-
-            $dataReguler = $queryReguler->get()->map(function ($item) {
-                $item->is_translok = false;
-                return $item;
-            });
 
             // 2. QUERY ALOKASI TRANSLOK (tb_translok_alokasi)
-            $queryTranslok = DB::table('tb_translok_alokasi as ta')
-                ->join('tb_kegiatan as k', 'k.id', '=', 'ta.kegiatan_id')
-                ->join('tb_tim as t', 't.id', '=', 'k.tim_id')
-                ->join('users as penerima', 'penerima.id', '=', 'ta.pegawai_id')
-                ->leftJoin('users as pemberi', 'pemberi.id', '=', 'ta.dialokasikan_oleh')
-                ->select(
-                    'ta.id',
-                    DB::raw('NULL as penugasan_id'),
-                    'ta.id as translok_alokasi_id',
-                    DB::raw('1 as is_translok'),
-                    'ta.kegiatan_id',
-                    'ta.dialokasikan_oleh as ditugaskan_oleh',
-                    'ta.pegawai_id as ditugaskan_kepada',
-                    'ta.status',
-                    'ta.catatan as catatan_penugasan',
-                    'ta.created_at as waktu_penugasan',
-                    DB::raw('NULL as reminded_h1_day_at'),
-                    DB::raw('NULL as reminded_h1_hour_at'),
-                    'ta.created_at',
-                    'ta.updated_at',
+            if ($jenisFilter === '' || $jenisFilter === 'translok') {
+                $queryTranslok = DB::table('tb_translok_alokasi as ta')
+                    ->join('tb_kegiatan as k', 'k.id', '=', 'ta.kegiatan_id')
+                    ->join('tb_tim as t', 't.id', '=', 'k.tim_id')
+                    ->join('users as penerima', 'penerima.id', '=', 'ta.pegawai_id')
+                    ->leftJoin('users as pemberi', 'pemberi.id', '=', 'ta.dialokasikan_oleh')
+                    ->leftJoin('users as penyetuju', 'penyetuju.id', '=', 'ta.disetujui_oleh')
+                    ->select(
+                        'ta.id',
+                        DB::raw("'translok' as jenis_penugasan"),
+                        'ta.kegiatan_id',
+                        'ta.dialokasikan_oleh as ditugaskan_oleh',
+                        'ta.pegawai_id as ditugaskan_kepada',
+                        'ta.status',
+                        'ta.catatan as catatan_penugasan',
+                        'ta.created_at as waktu_penugasan',
+                        DB::raw('NULL as reminded_h1_day_at'),
+                        DB::raw('NULL as reminded_h1_hour_at'),
+                        'ta.created_at',
+                        'ta.updated_at',
 
-                    'k.nama_kegiatan',
-                    'k.uraian_kegiatan',
-                    'k.lokasi',
-                    DB::raw('COALESCE(ta.tanggal_mulai, k.tanggal_mulai) as tanggal_mulai'),
-                    DB::raw('COALESCE(ta.tanggal_selesai, k.tanggal_selesai) as tanggal_selesai'),
-                    'k.volume_jam',
-                    'k.jam_mulai',
-                    'k.jam_selesai',
-                    'k.status as status_kegiatan',
+                        'k.nama_kegiatan',
+                        'k.uraian_kegiatan',
+                        'k.lokasi',
+                        DB::raw('COALESCE(ta.tanggal_mulai, k.tanggal_mulai) as tanggal_mulai'),
+                        DB::raw('COALESCE(ta.tanggal_selesai, k.tanggal_selesai) as tanggal_selesai'),
+                        'k.volume_jam',
+                        'k.jam_mulai',
+                        'k.jam_selesai',
+                        'k.status as status_kegiatan',
+                        'k.status_dinas',
 
-                    't.nama_tim',
+                        'ta.translok_master_id',
+                        'ta.volume_translok',
+                        'penyetuju.name as disetujui_oleh',
+                        'ta.disetujui_pada',
 
-                    'penerima.name as nama_pegawai',
-                    'pemberi.name as nama_pemberi_tugas'
-                );
+                        't.nama_tim',
+                        'penerima.name as nama_pegawai',
+                        'pemberi.name as nama_pemberi_tugas'
+                    );
 
-            if ($role === 'ketua_tim') {
-                $queryTranslok->where('t.ketua_id', $user->id);
-            } elseif ($role === 'pegawai') {
-                $queryTranslok->where('ta.pegawai_id', $user->id);
+                if ($role === 'ketua_tim') {
+                    $queryTranslok->where('t.ketua_id', $user->id);
+                } elseif ($role === 'pegawai') {
+                    $queryTranslok->where('ta.pegawai_id', $user->id);
+                }
+
+                if ($request->filled('kegiatan_id')) {
+                    $queryTranslok->where('ta.kegiatan_id', $request->kegiatan_id);
+                }
+
+                if ($request->filled('status')) {
+                    $queryTranslok->where('ta.status', $request->status);
+                }
+
+                if ($request->filled('search')) {
+                    $search = $request->search;
+                    $queryTranslok->where(function ($q) use ($search) {
+                        $q->where('k.nama_kegiatan', 'like', "%{$search}%")
+                            ->orWhere('k.lokasi', 'like', "%{$search}%")
+                            ->orWhere('t.nama_tim', 'like', "%{$search}%")
+                            ->orWhere('penerima.name', 'like', "%{$search}%");
+                    });
+                }
+
+                $dataTranslok = $queryTranslok->get();
             }
-
-            if ($request->filled('kegiatan_id')) {
-                $queryTranslok->where('ta.kegiatan_id', $request->kegiatan_id);
-            }
-
-            if ($request->filled('status')) {
-                $queryTranslok->where('ta.status', $request->status);
-            }
-
-            if ($request->filled('search')) {
-                $search = $request->search;
-                $queryTranslok->where(function ($q) use ($search) {
-                    $q->where('k.nama_kegiatan', 'like', "%{$search}%")
-                        ->orWhere('k.lokasi', 'like', "%{$search}%")
-                        ->orWhere('t.nama_tim', 'like', "%{$search}%")
-                        ->orWhere('penerima.name', 'like', "%{$search}%");
-                });
-            }
-
-            $dataTranslok = $queryTranslok->get()->map(function ($item) {
-                $item->is_translok = true;
-                return $item;
-            });
 
             // 3. GABUNGKAN & URUTKAN TERBARU
             $data = $dataReguler
@@ -296,15 +305,18 @@ class PenugasanController extends Controller
 
     /**
      * ======================================================
-     * DETAIL PENUGASAN
+     * DETAIL PENUGASAN (REGULER & TRANSLOK)
      * ======================================================
      */
     public function show(Request $request, $id)
     {
         try {
             $user = $request->user();
+            $jenis = strtolower(trim((string) $request->query('jenis', 'reguler')));
 
-            $penugasan = $this->getDetailPenugasan($id);
+            $penugasan = ($jenis === 'translok')
+                ? $this->getDetailTranslok($id)
+                : $this->getDetailPenugasan($id);
 
             if (!$penugasan) {
                 return response()->json([
@@ -338,7 +350,7 @@ class PenugasanController extends Controller
 
     /**
      * ======================================================
-     * TAMBAH PENUGASAN
+     * TAMBAH PENUGASAN REGULER
      * ======================================================
      */
     public function store(Request $request)
@@ -542,7 +554,7 @@ class PenugasanController extends Controller
 
     /**
      * ======================================================
-     * UPDATE PENUGASAN
+     * UPDATE PENUGASAN REGULER
      * ======================================================
      */
     public function update(Request $request, $id)
@@ -751,7 +763,7 @@ class PenugasanController extends Controller
 
     /**
      * ======================================================
-     * HAPUS PENUGASAN
+     * HAPUS PENUGASAN REGULER
      * ======================================================
      */
     public function destroy(Request $request, $id)
@@ -1035,7 +1047,7 @@ class PenugasanController extends Controller
 
     /**
      * ======================================================
-     * DETAIL PENUGASAN DENGAN INFORMASI KEGIATAN DAN TIM
+     * DETAIL PENUGASAN REGULER
      * ======================================================
      */
     private function getDetailPenugasan($id)
@@ -1048,9 +1060,7 @@ class PenugasanController extends Controller
             ->where('p.id', $id)
             ->select(
                 'p.id',
-                'p.id as penugasan_id',
-                DB::raw('NULL as translok_alokasi_id'),
-                DB::raw('0 as is_translok'),
+                DB::raw("'reguler' as jenis_penugasan"),
                 'p.kegiatan_id',
                 'p.ditugaskan_oleh',
                 'p.ditugaskan_kepada',
@@ -1071,10 +1081,67 @@ class PenugasanController extends Controller
                 'k.jam_mulai',
                 'k.jam_selesai',
                 'k.status as status_kegiatan',
+                'k.status_dinas',
+
+                DB::raw('NULL as translok_master_id'),
+                DB::raw('NULL as volume_translok'),
+                DB::raw('NULL as disetujui_oleh'),
+                DB::raw('NULL as disetujui_pada'),
 
                 't.nama_tim',
                 't.ketua_id',
+                'penerima.name as nama_pegawai',
+                'pemberi.name as nama_pemberi_tugas'
+            )
+            ->first();
+    }
 
+    /**
+     * ======================================================
+     * DETAIL ALOKASI TRANSLOK
+     * ======================================================
+     */
+    private function getDetailTranslok($id)
+    {
+        return DB::table('tb_translok_alokasi as ta')
+            ->join('tb_kegiatan as k', 'k.id', '=', 'ta.kegiatan_id')
+            ->join('tb_tim as t', 't.id', '=', 'k.tim_id')
+            ->join('users as penerima', 'penerima.id', '=', 'ta.pegawai_id')
+            ->leftJoin('users as pemberi', 'pemberi.id', '=', 'ta.dialokasikan_oleh')
+            ->leftJoin('users as penyetuju', 'penyetuju.id', '=', 'ta.disetujui_oleh')
+            ->where('ta.id', $id)
+            ->select(
+                'ta.id',
+                DB::raw("'translok' as jenis_penugasan"),
+                'ta.kegiatan_id',
+                'ta.dialokasikan_oleh as ditugaskan_oleh',
+                'ta.pegawai_id as ditugaskan_kepada',
+                'ta.status',
+                'ta.catatan as catatan_penugasan',
+                'ta.created_at as waktu_penugasan',
+                DB::raw('NULL as reminded_h1_day_at'),
+                DB::raw('NULL as reminded_h1_hour_at'),
+                'ta.created_at',
+                'ta.updated_at',
+
+                'k.nama_kegiatan',
+                'k.uraian_kegiatan',
+                'k.lokasi',
+                DB::raw('COALESCE(ta.tanggal_mulai, k.tanggal_mulai) as tanggal_mulai'),
+                DB::raw('COALESCE(ta.tanggal_selesai, k.tanggal_selesai) as tanggal_selesai'),
+                'k.volume_jam',
+                'k.jam_mulai',
+                'k.jam_selesai',
+                'k.status as status_kegiatan',
+                'k.status_dinas',
+
+                'ta.translok_master_id',
+                'ta.volume_translok',
+                'penyetuju.name as disetujui_oleh',
+                'ta.disetujui_pada',
+
+                't.nama_tim',
+                't.ketua_id',
                 'penerima.name as nama_pegawai',
                 'pemberi.name as nama_pemberi_tugas'
             )
