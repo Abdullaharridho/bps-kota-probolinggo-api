@@ -14,16 +14,16 @@ class PenugasanController extends Controller
 {
     /**
      * ======================================================
-     * HELPER DETEKSI KOLOM OPSIONAL PADA tb_translok_alokasi
+     * HELPER DETEKSI NAMA KOLOM TABEL TRANSLOK
      * ======================================================
      */
-    private function resolveAlokasiColumn(array $candidates, ?string $default = null): ?string
+    private function resolveColumn(string $table, array $candidates, ?string $default = null): ?string
     {
-        if (!Schema::hasTable('tb_translok_alokasi')) {
+        if (!Schema::hasTable($table)) {
             return $default;
         }
 
-        $columns = Schema::getColumnListing('tb_translok_alokasi');
+        $columns = Schema::getColumnListing($table);
         foreach ($candidates as $candidate) {
             if (in_array($candidate, $columns, true)) {
                 return $candidate;
@@ -33,78 +33,185 @@ class PenugasanController extends Controller
         return $default;
     }
 
-    private function buildTranslokQuery()
+    private function getTranslokColumnMap(): array
     {
-        $fkCol = $this->resolveAlokasiColumn([
-            'kegiatan_id',
-            'kegiatan_translok_id',
-            'translok_id',
-        ], 'kegiatan_id');
+        $ktCols = Schema::hasTable('tb_kegiatan_translok')
+            ? Schema::getColumnListing('tb_kegiatan_translok')
+            : [];
 
-        $pemberiCol = $this->resolveAlokasiColumn([
-            'dialokasikan_oleh',
-            'ditugaskan_oleh',
-            'created_by',
-        ]);
-
-        $catatanCol = $this->resolveAlokasiColumn([
-            'catatan',
-            'catatan_penugasan',
+        $namaCol = $this->resolveColumn('tb_kegiatan_translok', [
+            'nama_kegiatan',
+            'nama_translok',
+            'nama_kegiatan_translok',
+            'judul_kegiatan',
+            'judul',
+            'nama',
+            'kegiatan',
+            'uraian',
             'keterangan',
         ]);
 
-        $jumlahHariCol = $this->resolveAlokasiColumn([
-            'jumlah_hari',
-            'alokasi_hari',
-            'total_hari',
-            'jml_hari',
-            'volume_hari',
-            'hari',
-        ]);
+        // Fallback: ambil kolom non-id/non-timestamp pertama jika nama standar tidak ada
+        if ($namaCol === null && !empty($ktCols)) {
+            $ignored = ['id', 'tim_id', 'kegiatan_id', 'created_by', 'updated_by', 'status', 'created_at', 'updated_at', 'deleted_at'];
+            foreach ($ktCols as $col) {
+                if (!in_array($col, $ignored, true) && !str_ends_with($col, '_id') && !str_starts_with($col, 'tanggal_')) {
+                    $namaCol = $col;
+                    break;
+                }
+            }
+        }
+
+        return [
+            'fk_kegiatan' => $this->resolveColumn('tb_translok_alokasi', [
+                'kegiatan_translok_id',
+                'translok_id',
+                'kegiatan_id',
+                'id_kegiatan_translok',
+                'id_translok',
+            ], 'kegiatan_id'),
+            'pemberi' => $this->resolveColumn('tb_translok_alokasi', [
+                'dialokasikan_oleh',
+                'ditugaskan_oleh',
+                'created_by',
+                'user_id',
+            ]),
+            'catatan' => $this->resolveColumn('tb_translok_alokasi', [
+                'catatan',
+                'catatan_penugasan',
+                'keterangan',
+            ]),
+            'jumlah_hari' => $this->resolveColumn('tb_translok_alokasi', [
+                'jumlah_hari',
+                'alokasi_hari',
+                'total_hari',
+                'jml_hari',
+                'volume_hari',
+                'hari',
+                'volume',
+            ]),
+            'kt_tim_id' => $this->resolveColumn('tb_kegiatan_translok', [
+                'tim_id',
+                'id_tim',
+            ]),
+            'kt_kegiatan_id' => $this->resolveColumn('tb_kegiatan_translok', [
+                'kegiatan_id',
+                'id_kegiatan',
+            ]),
+            'nama' => $namaCol,
+            'uraian' => $this->resolveColumn('tb_kegiatan_translok', [
+                'uraian_kegiatan',
+                'uraian',
+                'deskripsi',
+                'keterangan',
+            ]),
+            'lokasi' => $this->resolveColumn('tb_kegiatan_translok', [
+                'lokasi',
+                'tujuan',
+                'tempat',
+                'wilayah',
+            ]),
+            'tgl_mulai' => $this->resolveColumn('tb_kegiatan_translok', [
+                'tanggal_mulai',
+                'tgl_mulai',
+                'mulai',
+                'tanggal',
+            ]),
+            'tgl_selesai' => $this->resolveColumn('tb_kegiatan_translok', [
+                'tanggal_selesai',
+                'tgl_selesai',
+                'selesai',
+                'tanggal',
+            ]),
+            'status_kegiatan' => $this->resolveColumn('tb_kegiatan_translok', [
+                'status',
+                'status_kegiatan',
+            ]),
+        ];
+    }
+
+    /**
+     * Builder dasar query translok yang aman terhadap variasi nama kolom.
+     */
+    private function buildTranslokBaseQuery(array $cols)
+    {
+        $fkCol = $cols['fk_kegiatan'];
+        $hasKtKegRef = !empty($cols['kt_kegiatan_id']) && Schema::hasTable('tb_kegiatan');
 
         $query = DB::table('tb_translok_alokasi as ta')
             ->join('tb_kegiatan_translok as kt', 'kt.id', '=', "ta.{$fkCol}")
-            ->join('tb_tim as t', 't.id', '=', 'kt.tim_id')
             ->join('users as penerima', 'penerima.id', '=', 'ta.pegawai_id');
 
-        if ($pemberiCol) {
-            $query->leftJoin('users as pemberi', 'pemberi.id', '=', "ta.{$pemberiCol}");
+        if ($hasKtKegRef) {
+            $query->leftJoin('tb_kegiatan as kref', 'kref.id', '=', "kt.{$cols['kt_kegiatan_id']}");
         }
+
+        if (!empty($cols['kt_tim_id'])) {
+            $query->leftJoin('tb_tim as t', 't.id', '=', "kt.{$cols['kt_tim_id']}");
+        } elseif ($hasKtKegRef) {
+            $query->leftJoin('tb_tim as t', 't.id', '=', 'kref.tim_id');
+        }
+
+        if (!empty($cols['pemberi'])) {
+            $query->leftJoin('users as pemberi', 'pemberi.id', '=', "ta.{$cols['pemberi']}");
+        }
+
+        $namaExpr = !empty($cols['nama'])
+            ? "kt.{$cols['nama']}"
+            : ($hasKtKegRef ? 'kref.nama_kegiatan' : "'Kegiatan Translok'");
+
+        $uraianExpr = !empty($cols['uraian'])
+            ? "kt.{$cols['uraian']}"
+            : ($hasKtKegRef ? 'kref.uraian_kegiatan' : 'NULL');
+
+        $lokasiExpr = !empty($cols['lokasi'])
+            ? "kt.{$cols['lokasi']}"
+            : ($hasKtKegRef ? 'kref.lokasi' : 'NULL');
+
+        $tglMulaiExpr = !empty($cols['tgl_mulai'])
+            ? "kt.{$cols['tgl_mulai']}"
+            : ($hasKtKegRef ? 'kref.tanggal_mulai' : 'DATE(ta.created_at)');
+
+        $tglSelesaiExpr = !empty($cols['tgl_selesai'])
+            ? "kt.{$cols['tgl_selesai']}"
+            : ($hasKtKegRef ? 'kref.tanggal_selesai' : $tglMulaiExpr);
+
+        $hasTim = !empty($cols['kt_tim_id']) || $hasKtKegRef;
 
         $query->select(
             'ta.id',
             DB::raw("'translok' as jenis_penugasan"),
             "ta.{$fkCol} as kegiatan_id",
-            $pemberiCol ? "ta.{$pemberiCol} as ditugaskan_oleh" : DB::raw('NULL as ditugaskan_oleh'),
+            !empty($cols['pemberi']) ? "ta.{$cols['pemberi']} as ditugaskan_oleh" : DB::raw('NULL as ditugaskan_oleh'),
             'ta.pegawai_id as ditugaskan_kepada',
             'ta.status',
-            $catatanCol ? "ta.{$catatanCol} as catatan_penugasan" : DB::raw('NULL as catatan_penugasan'),
+            !empty($cols['catatan']) ? "ta.{$cols['catatan']} as catatan_penugasan" : DB::raw('NULL as catatan_penugasan'),
             'ta.created_at as waktu_penugasan',
             DB::raw('NULL as reminded_h1_day_at'),
             DB::raw('NULL as reminded_h1_hour_at'),
             'ta.created_at',
             'ta.updated_at',
 
-            'kt.ur_giat as nama_kegiatan',
-            DB::raw('NULL as uraian_kegiatan'),
-            DB::raw('NULL as lokasi'),
-            'kt.tanggal_mulai',
-            'kt.tanggal_selesai',
+            DB::raw("{$namaExpr} as nama_kegiatan"),
+            DB::raw("{$uraianExpr} as uraian_kegiatan"),
+            DB::raw("{$lokasiExpr} as lokasi"),
+            DB::raw("{$tglMulaiExpr} as tanggal_mulai"),
+            DB::raw("{$tglSelesaiExpr} as tanggal_selesai"),
             DB::raw('NULL as volume_jam'),
             DB::raw('NULL as jam_mulai'),
             DB::raw('NULL as jam_selesai'),
-            'kt.status as status_kegiatan',
+            !empty($cols['status_kegiatan']) ? "kt.{$cols['status_kegiatan']} as status_kegiatan" : DB::raw("'proses' as status_kegiatan"),
             DB::raw("'luar_dinas' as status_dinas"),
 
-            $jumlahHariCol ? "ta.{$jumlahHariCol} as jumlah_hari" : DB::raw('NULL as jumlah_hari'),
+            !empty($cols['jumlah_hari']) ? "ta.{$cols['jumlah_hari']} as jumlah_hari" : DB::raw('NULL as jumlah_hari'),
 
-            't.nama_tim',
-            't.ketua_id',
+            $hasTim ? 't.nama_tim' : DB::raw('NULL as nama_tim'),
+            $hasTim ? 't.ketua_id' : DB::raw('NULL as ketua_id'),
             'penerima.name as nama_pegawai',
-            $pemberiCol ? 'pemberi.name as nama_pemberi_tugas' : DB::raw('NULL as nama_pemberi_tugas')
+            !empty($cols['pemberi']) ? 'pemberi.name as nama_pemberi_tugas' : DB::raw('NULL as nama_pemberi_tugas')
         );
 
-        return [$query, $fkCol];
+        return [$query, $namaExpr, $lokasiExpr, $hasTim];
     }
 
     /**
@@ -206,9 +313,12 @@ class PenugasanController extends Controller
                 && Schema::hasTable('tb_translok_alokasi')
                 && Schema::hasTable('tb_kegiatan_translok')
             ) {
-                [$queryTranslok, $fkCol] = $this->buildTranslokQuery();
+                $cols = $this->getTranslokColumnMap();
+                $fkCol = $cols['fk_kegiatan'];
 
-                if ($role === 'ketua_tim') {
+                [$queryTranslok, $namaExpr, $lokasiExpr, $hasTim] = $this->buildTranslokBaseQuery($cols);
+
+                if ($role === 'ketua_tim' && $hasTim) {
                     $queryTranslok->where('t.ketua_id', $user->id);
                 } elseif ($role === 'pegawai') {
                     $queryTranslok->where('ta.pegawai_id', $user->id);
@@ -228,10 +338,16 @@ class PenugasanController extends Controller
 
                 if ($request->filled('search')) {
                     $search = $request->search;
-                    $queryTranslok->where(function ($q) use ($search) {
-                        $q->where('kt.ur_giat', 'like', "%{$search}%")
-                            ->orWhere('t.nama_tim', 'like', "%{$search}%")
+                    $queryTranslok->where(function ($q) use ($search, $namaExpr, $lokasiExpr, $hasTim) {
+                        $q->whereRaw("{$namaExpr} LIKE ?", ["%{$search}%"])
                             ->orWhere('penerima.name', 'like', "%{$search}%");
+
+                        if ($hasTim) {
+                            $q->orWhere('t.nama_tim', 'like', "%{$search}%");
+                        }
+                        if ($lokasiExpr !== 'NULL') {
+                            $q->orWhereRaw("{$lokasiExpr} LIKE ?", ["%{$search}%"]);
+                        }
                     });
                 }
 
@@ -1100,22 +1216,39 @@ class PenugasanController extends Controller
             return false;
         }
 
-        $fkCol = $this->resolveAlokasiColumn([
-            'kegiatan_id',
-            'kegiatan_translok_id',
-            'translok_id',
-        ], 'kegiatan_id');
+        $cols = $this->getTranslokColumnMap();
+        $fkCol = $cols['fk_kegiatan'];
+        $statusKegCol = $cols['status_kegiatan'];
+        $hasKtKegRef = !empty($cols['kt_kegiatan_id']) && Schema::hasTable('tb_kegiatan');
 
-        $bentrokTranslok = DB::table('tb_translok_alokasi as ta')
+        $tglMulaiExpr = !empty($cols['tgl_mulai'])
+            ? "kt.{$cols['tgl_mulai']}"
+            : ($hasKtKegRef ? 'kref.tanggal_mulai' : null);
+
+        $tglSelesaiExpr = !empty($cols['tgl_selesai'])
+            ? "kt.{$cols['tgl_selesai']}"
+            : ($hasKtKegRef ? 'kref.tanggal_selesai' : $tglMulaiExpr);
+
+        if (!$tglMulaiExpr || !$tglSelesaiExpr) {
+            return false;
+        }
+
+        $queryTranslok = DB::table('tb_translok_alokasi as ta')
             ->join('tb_kegiatan_translok as kt', 'kt.id', '=', "ta.{$fkCol}")
             ->where('ta.pegawai_id', $pegawaiId)
             ->whereIn('ta.status', ['draft', 'final'])
-            ->where('kt.status', '!=', 'dibatalkan')
-            ->where('kt.tanggal_mulai', '<=', $kegiatan->tanggal_selesai)
-            ->where('kt.tanggal_selesai', '>=', $kegiatan->tanggal_mulai)
-            ->exists();
+            ->whereRaw("{$tglMulaiExpr} <= ?", [$kegiatan->tanggal_selesai])
+            ->whereRaw("{$tglSelesaiExpr} >= ?", [$kegiatan->tanggal_mulai]);
 
-        return $bentrokTranslok;
+        if ($hasKtKegRef) {
+            $queryTranslok->leftJoin('tb_kegiatan as kref', 'kref.id', '=', "kt.{$cols['kt_kegiatan_id']}");
+        }
+
+        if ($statusKegCol) {
+            $queryTranslok->where("kt.{$statusKegCol}", '!=', 'dibatalkan');
+        }
+
+        return $queryTranslok->exists();
     }
 
     /**
@@ -1177,7 +1310,8 @@ class PenugasanController extends Controller
             return null;
         }
 
-        [$query] = $this->buildTranslokQuery();
+        $cols = $this->getTranslokColumnMap();
+        [$query] = $this->buildTranslokBaseQuery($cols);
 
         return $query
             ->where('ta.id', $id)
