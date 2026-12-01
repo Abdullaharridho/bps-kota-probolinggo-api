@@ -29,20 +29,20 @@ class LaporanKegiatanController extends Controller
                 'l.id',
                 'l.penugasan_id',
                 'l.translok_alokasi_id',
-                DB::raw("IF(l.translok_alokasi_id IS NOT NULL, 'translok', 'reguler') as jenis_penugasan"),
+                DB::raw('CASE WHEN l.translok_alokasi_id IS NOT NULL THEN 1 ELSE 0 END as is_translok'),
                 'l.catatan',
                 'l.dilaporkan_oleh',
                 'l.tanggal_laporan',
                 'l.created_at',
                 'l.updated_at',
-                DB::raw('COALESCE(p.ditugaskan_kepada, ta.pegawai_id) as ditugaskan_kepada'),
-                DB::raw('COALESCE(p.ditugaskan_oleh, ta.dialokasikan_oleh) as ditugaskan_oleh'),
+                DB::raw('COALESCE(p.ditugaskan_kepada, ta.user_id) as ditugaskan_kepada'),
+                'p.ditugaskan_oleh',
                 DB::raw('COALESCE(p.status, ta.status) as status_penugasan'),
                 'k.id as kegiatan_id',
                 'k.nama_kegiatan',
-                DB::raw('COALESCE(ta.catatan, k.lokasi) as lokasi'),
-                DB::raw('COALESCE(ta.tanggal_mulai, k.tanggal_mulai) as tanggal_mulai'),
-                DB::raw('COALESCE(ta.tanggal_selesai, k.tanggal_selesai) as tanggal_selesai'),
+                'k.lokasi',
+                'k.tanggal_mulai',
+                'k.tanggal_selesai',
                 'k.status as status_kegiatan',
                 'u.name as nama_pelapor'
             );
@@ -66,6 +66,7 @@ class LaporanKegiatanController extends Controller
             ->get();
 
         foreach ($laporan as $item) {
+            $item->is_translok = (bool) $item->is_translok;
             $item->dokumen = $this->getDokumen($item->id);
         }
 
@@ -90,19 +91,18 @@ class LaporanKegiatanController extends Controller
             ->where('l.id', $id)
             ->select(
                 'l.*',
-                DB::raw("IF(l.translok_alokasi_id IS NOT NULL, 'translok', 'reguler') as jenis_penugasan"),
-                DB::raw('COALESCE(p.ditugaskan_kepada, ta.pegawai_id) as ditugaskan_kepada'),
-                DB::raw('COALESCE(p.ditugaskan_oleh, ta.dialokasikan_oleh) as ditugaskan_oleh'),
+                DB::raw('CASE WHEN l.translok_alokasi_id IS NOT NULL THEN 1 ELSE 0 END as is_translok'),
+                DB::raw('COALESCE(p.ditugaskan_kepada, ta.user_id) as ditugaskan_kepada'),
+                'p.ditugaskan_oleh',
                 DB::raw('COALESCE(p.status, ta.status) as status_penugasan'),
                 'k.id as kegiatan_id',
                 'k.tim_id',
                 'k.nama_kegiatan',
                 'k.uraian_kegiatan',
-                DB::raw('COALESCE(ta.catatan, k.lokasi) as lokasi'),
-                DB::raw('COALESCE(ta.tanggal_mulai, k.tanggal_mulai) as tanggal_mulai'),
-                DB::raw('COALESCE(ta.tanggal_selesai, k.tanggal_selesai) as tanggal_selesai'),
+                'k.lokasi',
+                'k.tanggal_mulai',
+                'k.tanggal_selesai',
                 'k.volume_jam',
-                'ta.volume as volume_translok',
                 'k.jam_mulai',
                 'k.jam_selesai',
                 'k.status as status_kegiatan',
@@ -120,6 +120,7 @@ class LaporanKegiatanController extends Controller
             ], 404);
         }
 
+        $laporan->is_translok = (bool) $laporan->is_translok;
         $laporan->dokumen = $this->getDokumen($laporan->id);
 
         return response()->json([
@@ -143,39 +144,27 @@ class LaporanKegiatanController extends Controller
         }
 
         $validator = Validator::make($request->all(), [
-            'penugasan_id' => [
-                'nullable',
-                'required_without:translok_alokasi_id',
-                'integer',
-                'exists:tb_penugasan,id'
-            ],
-            'translok_alokasi_id' => [
-                'nullable',
-                'required_without:penugasan_id',
-                'integer',
-                'exists:tb_translok_alokasi,id'
-            ],
+            'penugasan_id' => ['nullable', 'required_without:translok_alokasi_id', 'integer', 'exists:tb_penugasan,id'],
+            'translok_alokasi_id' => ['nullable', 'required_without:penugasan_id', 'integer', 'exists:tb_translok_alokasi,id'],
             'catatan' => ['required', 'string'],
-            'dokumen' => ['required', 'array', 'min:1'],
-            'dokumen.*.foto' => ['required', 'image', 'mimes:jpg,jpeg,png,webp', 'max:5120'],
-            'dokumen.*.latitude' => ['required', 'numeric', 'between:-90,90'],
-            'dokumen.*.longitude' => ['required', 'numeric', 'between:-180,180'],
+            'dokumen' => ['nullable', 'array'],
+            'dokumen.*.foto' => ['required_with:dokumen', 'image', 'mimes:jpg,jpeg,png,webp', 'max:5120'],
+            'dokumen.*.latitude' => ['required_with:dokumen', 'numeric', 'between:-90,90'],
+            'dokumen.*.longitude' => ['required_with:dokumen', 'numeric', 'between:-180,180'],
         ], [
             'penugasan_id.required_without' => 'Penugasan atau alokasi translok wajib dipilih.',
-            'penugasan_id.exists' => 'Penugasan tidak ditemukan.',
             'translok_alokasi_id.required_without' => 'Penugasan atau alokasi translok wajib dipilih.',
-            'translok_alokasi_id.exists' => 'Data alokasi translok tidak ditemukan.',
+            'penugasan_id.exists' => 'Penugasan tidak ditemukan.',
+            'translok_alokasi_id.exists' => 'Alokasi translok tidak ditemukan.',
             'catatan.required' => 'Catatan laporan wajib diisi.',
-            'dokumen.required' => 'Dokumentasi foto wajib diunggah.',
-            'dokumen.min' => 'Minimal unggah satu foto dokumentasi.',
-            'dokumen.*.foto.required' => 'Foto dokumentasi wajib diunggah.',
+            'dokumen.*.foto.required_with' => 'Foto dokumentasi wajib diunggah.',
             'dokumen.*.foto.image' => 'File harus berupa gambar.',
             'dokumen.*.foto.mimes' => 'Format gambar harus JPG, JPEG, PNG, atau WEBP.',
             'dokumen.*.foto.max' => 'Ukuran setiap foto maksimal 5 MB.',
-            'dokumen.*.latitude.required' => 'Latitude wajib diisi.',
+            'dokumen.*.latitude.required_with' => 'Latitude wajib diisi.',
             'dokumen.*.latitude.numeric' => 'Latitude harus berupa angka.',
             'dokumen.*.latitude.between' => 'Nilai latitude tidak valid.',
-            'dokumen.*.longitude.required' => 'Longitude wajib diisi.',
+            'dokumen.*.longitude.required_with' => 'Longitude wajib diisi.',
             'dokumen.*.longitude.numeric' => 'Longitude harus berupa angka.',
             'dokumen.*.longitude.between' => 'Nilai longitude tidak valid.',
         ]);
@@ -196,41 +185,42 @@ class LaporanKegiatanController extends Controller
         $uploadedFiles = [];
 
         try {
-            // 1. Validasi awal sebelum upload Drive (hemat waktu & kuota jika tidak valid)
             if ($isTranslok) {
-                $alokasiAwal = DB::table('tb_translok_alokasi')
+                $translokAwal = DB::table('tb_translok_alokasi')
                     ->where('id', $validated['translok_alokasi_id'])
                     ->first();
 
-                if (!$alokasiAwal) {
+                if (!$translokAwal) {
                     throw ValidationException::withMessages([
-                        'translok_alokasi_id' => ['Data alokasi translok tidak ditemukan.']
+                        'translok_alokasi_id' => ['Alokasi translok tidak ditemukan.']
                     ]);
                 }
 
-                if ((int) $alokasiAwal->pegawai_id !== (int) $user->id) {
+                if ((int) $translokAwal->user_id !== (int) $user->id) {
                     throw new AuthorizationException(
                         'Anda tidak berhak mengisi laporan alokasi translok ini.'
                     );
                 }
 
                 $laporanSudahAda = DB::table('tb_laporan_kegiatan')
-                    ->where('translok_alokasi_id', $alokasiAwal->id)
+                    ->where('translok_alokasi_id', $translokAwal->id)
                     ->first();
 
                 if ($laporanSudahAda) {
                     return response()->json([
                         'success' => true,
-                        'message' => 'Laporan kegiatan dan dokumentasi berhasil disimpan.',
+                        'message' => 'Laporan translok berhasil disimpan.',
                         'data' => $this->getDetailLaporan($laporanSudahAda->id)
                     ], 201);
                 }
 
-                if (!in_array($alokasiAwal->status, ['draft', 'disetujui'], true)) {
+                if (!in_array($translokAwal->status, ['draft', 'disetujui'])) {
                     throw ValidationException::withMessages([
-                        'translok_alokasi_id' => ['Alokasi translok sudah selesai atau dibatalkan.']
+                        'translok_alokasi_id' => ['Alokasi translok tidak dalam status aktif.']
                     ]);
                 }
+
+                $kegiatan = DB::table('tb_kegiatan')->where('id', $translokAwal->kegiatan_id)->first();
             } else {
                 $penugasanAwal = DB::table('tb_penugasan')
                     ->where('id', $validated['penugasan_id'])
@@ -265,12 +255,23 @@ class LaporanKegiatanController extends Controller
                         'penugasan_id' => ['Penugasan tidak berada dalam status proses.']
                     ]);
                 }
+
+                $kegiatan = DB::table('tb_kegiatan')->where('id', $penugasanAwal->kegiatan_id)->first();
             }
 
-            // 2. Upload semua foto ke Google Drive DI LUAR transaksi database
-            $uploadedFiles = $this->uploadDokumenKeDrive($validated['dokumen']);
+            // Wajib foto kecuali kegiatan berstatus non_dinas
+            $dokumenInput = $validated['dokumen'] ?? [];
+            $isNonDinas = ($kegiatan->status_dinas ?? '') === 'non_dinas';
+            if (!$isNonDinas && empty($dokumenInput)) {
+                throw ValidationException::withMessages([
+                    'dokumen' => ['Minimal unggah satu foto dokumentasi.']
+                ]);
+            }
 
-            // 3. Simpan ke database dalam transaksi singkat
+            if (!empty($dokumenInput)) {
+                $uploadedFiles = $this->uploadDokumenKeDrive($dokumenInput);
+            }
+
             $result = DB::transaction(function () use (
                 $user,
                 $validated,
@@ -280,26 +281,23 @@ class LaporanKegiatanController extends Controller
                 $now = now();
 
                 if ($isTranslok) {
-                    $alokasi = DB::table('tb_translok_alokasi')
+                    $translok = DB::table('tb_translok_alokasi')
                         ->where('id', $validated['translok_alokasi_id'])
                         ->lockForUpdate()
                         ->first();
 
                     $laporanExisting = DB::table('tb_laporan_kegiatan')
-                        ->where('translok_alokasi_id', $alokasi->id)
+                        ->where('translok_alokasi_id', $translok->id)
                         ->first();
 
                     if ($laporanExisting) {
-                        return [
-                            'id' => $laporanExisting->id,
-                            'is_duplicate' => true
-                        ];
+                        return ['id' => $laporanExisting->id, 'is_duplicate' => true];
                     }
 
                     $laporanId = DB::table('tb_laporan_kegiatan')
                         ->insertGetId([
                             'penugasan_id' => null,
-                            'translok_alokasi_id' => $alokasi->id,
+                            'translok_alokasi_id' => $translok->id,
                             'catatan' => $validated['catatan'],
                             'dilaporkan_oleh' => $user->id,
                             'tanggal_laporan' => $now,
@@ -307,34 +305,14 @@ class LaporanKegiatanController extends Controller
                             'updated_at' => $now,
                         ]);
 
-                    foreach ($uploadedFiles as $file) {
-                        DB::table('tb_dokumen_kegiatan')->insert([
-                            'laporan_kegiatan_id' => $laporanId,
-                            'diunggah_oleh' => $user->id,
-                            'nama_file' => $file['nama_file'],
-                            'path_file' => $file['file_id'],
-                            'mime_type' => $file['mime_type'],
-                            'ukuran_file' => $file['ukuran_file'],
-                            'latitude' => $file['latitude'],
-                            'longitude' => $file['longitude'],
-                            'created_at' => $now,
-                            'updated_at' => $now,
-                        ]);
-                    }
-
                     DB::table('tb_translok_alokasi')
-                        ->where('id', $alokasi->id)
+                        ->where('id', $translok->id)
                         ->update([
                             'status' => 'selesai',
                             'updated_at' => $now,
                         ]);
 
-                    $this->perbaruiStatusKegiatan($alokasi->kegiatan_id);
-
-                    return [
-                        'id' => $laporanId,
-                        'is_duplicate' => false
-                    ];
+                    $kegiatanId = $translok->kegiatan_id;
                 } else {
                     $penugasan = DB::table('tb_penugasan')
                         ->where('id', $validated['penugasan_id'])
@@ -346,10 +324,7 @@ class LaporanKegiatanController extends Controller
                         ->first();
 
                     if ($laporanExisting) {
-                        return [
-                            'id' => $laporanExisting->id,
-                            'is_duplicate' => true
-                        ];
+                        return ['id' => $laporanExisting->id, 'is_duplicate' => true];
                     }
 
                     $laporanId = DB::table('tb_laporan_kegiatan')
@@ -363,21 +338,6 @@ class LaporanKegiatanController extends Controller
                             'updated_at' => $now,
                         ]);
 
-                    foreach ($uploadedFiles as $file) {
-                        DB::table('tb_dokumen_kegiatan')->insert([
-                            'laporan_kegiatan_id' => $laporanId,
-                            'diunggah_oleh' => $user->id,
-                            'nama_file' => $file['nama_file'],
-                            'path_file' => $file['file_id'],
-                            'mime_type' => $file['mime_type'],
-                            'ukuran_file' => $file['ukuran_file'],
-                            'latitude' => $file['latitude'],
-                            'longitude' => $file['longitude'],
-                            'created_at' => $now,
-                            'updated_at' => $now,
-                        ]);
-                    }
-
                     DB::table('tb_penugasan')
                         ->where('id', $penugasan->id)
                         ->update([
@@ -385,13 +345,32 @@ class LaporanKegiatanController extends Controller
                             'updated_at' => $now,
                         ]);
 
-                    $this->perbaruiStatusKegiatan($penugasan->kegiatan_id);
-
-                    return [
-                        'id' => $laporanId,
-                        'is_duplicate' => false
-                    ];
+                    $kegiatanId = $penugasan->kegiatan_id;
                 }
+
+                foreach ($uploadedFiles as $file) {
+                    DB::table('tb_dokumen_kegiatan')->insert([
+                        'laporan_kegiatan_id' => $laporanId,
+                        'diunggah_oleh' => $user->id,
+                        'nama_file' => $file['nama_file'],
+                        'path_file' => $file['file_id'],
+                        'mime_type' => $file['mime_type'],
+                        'ukuran_file' => $file['ukuran_file'],
+                        'latitude' => $file['latitude'],
+                        'longitude' => $file['longitude'],
+                        'created_at' => $now,
+                        'updated_at' => $now,
+                    ]);
+                }
+
+                if ($kegiatanId) {
+                    $this->perbaruiStatusKegiatan($kegiatanId);
+                }
+
+                return [
+                    'id' => $laporanId,
+                    'is_duplicate' => false
+                ];
             });
 
             if ($result['is_duplicate']) {
@@ -440,7 +419,7 @@ class LaporanKegiatanController extends Controller
 
             return response()->json([
                 'success' => false,
-                'message' => 'Terjadi kesalahan saat menyimpan laporan kegiatan.'
+                'message' => 'Terjadi kesalahan saat menyimpan laporan: ' . $e->getMessage()
             ], 500);
         }
     }
@@ -517,49 +496,6 @@ class LaporanKegiatanController extends Controller
                     ]);
                 }
 
-                $isTranslok = !empty($laporan->translok_alokasi_id);
-                $kegiatanId = null;
-
-                if ($isTranslok) {
-                    $alokasi = DB::table('tb_translok_alokasi')
-                        ->where('id', $laporan->translok_alokasi_id)
-                        ->lockForUpdate()
-                        ->first();
-
-                    if (!$alokasi) {
-                        throw ValidationException::withMessages([
-                            'laporan' => ['Data alokasi translok tidak ditemukan.']
-                        ]);
-                    }
-
-                    if ((int) $alokasi->pegawai_id !== (int) $user->id) {
-                        throw new AuthorizationException(
-                            'Anda tidak berhak mengedit laporan ini.'
-                        );
-                    }
-
-                    $kegiatanId = $alokasi->kegiatan_id;
-                } else {
-                    $penugasan = DB::table('tb_penugasan')
-                        ->where('id', $laporan->penugasan_id)
-                        ->lockForUpdate()
-                        ->first();
-
-                    if (!$penugasan) {
-                        throw ValidationException::withMessages([
-                            'laporan' => ['Penugasan tidak ditemukan.']
-                        ]);
-                    }
-
-                    if ((int) $penugasan->ditugaskan_kepada !== (int) $user->id) {
-                        throw new AuthorizationException(
-                            'Anda tidak berhak mengedit laporan ini.'
-                        );
-                    }
-
-                    $kegiatanId = $penugasan->kegiatan_id;
-                }
-
                 if ((int) $laporan->dilaporkan_oleh !== (int) $user->id) {
                     throw new AuthorizationException(
                         'Anda hanya dapat mengedit laporan yang Anda buat.'
@@ -604,24 +540,36 @@ class LaporanKegiatanController extends Controller
                     }
                 }
 
-                if ($isTranslok) {
-                    DB::table('tb_translok_alokasi')
+                if (!empty($laporan->translok_alokasi_id)) {
+                    $translok = DB::table('tb_translok_alokasi')
                         ->where('id', $laporan->translok_alokasi_id)
-                        ->update([
-                            'status' => 'selesai',
-                            'updated_at' => $now,
-                        ]);
-                } else {
-                    DB::table('tb_penugasan')
-                        ->where('id', $laporan->penugasan_id)
-                        ->update([
-                            'status' => 'selesai',
-                            'updated_at' => $now,
-                        ]);
-                }
+                        ->lockForUpdate()
+                        ->first();
 
-                if ($kegiatanId) {
-                    $this->perbaruiStatusKegiatan((int) $kegiatanId);
+                    if ($translok) {
+                        DB::table('tb_translok_alokasi')
+                            ->where('id', $translok->id)
+                            ->update([
+                                'status' => 'selesai',
+                                'updated_at' => $now,
+                            ]);
+                        $this->perbaruiStatusKegiatan($translok->kegiatan_id);
+                    }
+                } elseif (!empty($laporan->penugasan_id)) {
+                    $penugasan = DB::table('tb_penugasan')
+                        ->where('id', $laporan->penugasan_id)
+                        ->lockForUpdate()
+                        ->first();
+
+                    if ($penugasan) {
+                        DB::table('tb_penugasan')
+                            ->where('id', $penugasan->id)
+                            ->update([
+                                'status' => 'selesai',
+                                'updated_at' => $now,
+                            ]);
+                        $this->perbaruiStatusKegiatan($penugasan->kegiatan_id);
+                    }
                 }
             });
 
@@ -670,7 +618,7 @@ class LaporanKegiatanController extends Controller
 
             return response()->json([
                 'success' => false,
-                'message' => 'Terjadi kesalahan saat memperbarui laporan kegiatan.'
+                'message' => 'Terjadi kesalahan saat memperbarui laporan: ' . $e->getMessage()
             ], 500);
         }
     }
@@ -707,54 +655,10 @@ class LaporanKegiatanController extends Controller
                     ]);
                 }
 
-                $isTranslok = !empty($laporan->translok_alokasi_id);
-                $kegiatanId = null;
-
-                if ($isTranslok) {
-                    $alokasi = DB::table('tb_translok_alokasi')
-                        ->where('id', $laporan->translok_alokasi_id)
-                        ->lockForUpdate()
-                        ->first();
-
-                    if (!$alokasi) {
-                        throw ValidationException::withMessages([
-                            'laporan' => ['Data alokasi translok tidak ditemukan.']
-                        ]);
-                    }
-
-                    if (
-                        (int) $alokasi->pegawai_id !== (int) $user->id ||
-                        (int) $laporan->dilaporkan_oleh !== (int) $user->id
-                    ) {
-                        throw new AuthorizationException(
-                            'Anda hanya dapat menghapus laporan milik sendiri.'
-                        );
-                    }
-
-                    $kegiatanId = $alokasi->kegiatan_id;
-                    $statusSebelumnya = !empty($alokasi->disetujui_pada) ? 'disetujui' : 'draft';
-                } else {
-                    $penugasan = DB::table('tb_penugasan')
-                        ->where('id', $laporan->penugasan_id)
-                        ->lockForUpdate()
-                        ->first();
-
-                    if (!$penugasan) {
-                        throw ValidationException::withMessages([
-                            'laporan' => ['Penugasan tidak ditemukan.']
-                        ]);
-                    }
-
-                    if (
-                        (int) $penugasan->ditugaskan_kepada !== (int) $user->id ||
-                        (int) $laporan->dilaporkan_oleh !== (int) $user->id
-                    ) {
-                        throw new AuthorizationException(
-                            'Anda hanya dapat menghapus laporan milik sendiri.'
-                        );
-                    }
-
-                    $kegiatanId = $penugasan->kegiatan_id;
+                if ((int) $laporan->dilaporkan_oleh !== (int) $user->id) {
+                    throw new AuthorizationException(
+                        'Anda hanya dapat menghapus laporan milik sendiri.'
+                    );
                 }
 
                 $infoNotifikasi = $this->getInfoNotifikasiLaporan((int) $id);
@@ -771,29 +675,46 @@ class LaporanKegiatanController extends Controller
                     ->where('id', $id)
                     ->delete();
 
-                if ($isTranslok) {
+                if (!empty($laporan->translok_alokasi_id)) {
+                    $translok = DB::table('tb_translok_alokasi')
+                        ->where('id', $laporan->translok_alokasi_id)
+                        ->first();
+
                     DB::table('tb_translok_alokasi')
                         ->where('id', $laporan->translok_alokasi_id)
                         ->update([
-                            'status' => $statusSebelumnya,
+                            'status' => 'disetujui',
                             'updated_at' => now(),
                         ]);
-                } else {
+
+                    if ($translok) {
+                        DB::table('tb_kegiatan')
+                            ->where('id', $translok->kegiatan_id)
+                            ->update([
+                                'status' => 'proses',
+                                'updated_at' => now(),
+                            ]);
+                    }
+                } elseif (!empty($laporan->penugasan_id)) {
+                    $penugasan = DB::table('tb_penugasan')
+                        ->where('id', $laporan->penugasan_id)
+                        ->first();
+
                     DB::table('tb_penugasan')
                         ->where('id', $laporan->penugasan_id)
                         ->update([
                             'status' => 'proses',
                             'updated_at' => now(),
                         ]);
-                }
 
-                if ($kegiatanId) {
-                    DB::table('tb_kegiatan')
-                        ->where('id', $kegiatanId)
-                        ->update([
-                            'status' => 'proses',
-                            'updated_at' => now(),
-                        ]);
+                    if ($penugasan) {
+                        DB::table('tb_kegiatan')
+                            ->where('id', $penugasan->kegiatan_id)
+                            ->update([
+                                'status' => 'proses',
+                                'updated_at' => now(),
+                            ]);
+                    }
                 }
             });
 
@@ -812,7 +733,7 @@ class LaporanKegiatanController extends Controller
 
             return response()->json([
                 'success' => true,
-                'message' => 'Laporan kegiatan berhasil dihapus. Status penugasan dan kegiatan dikembalikan.'
+                'message' => 'Laporan kegiatan berhasil dihapus.'
             ]);
 
         } catch (ValidationException $e) {
@@ -838,11 +759,6 @@ class LaporanKegiatanController extends Controller
         }
     }
 
-    /**
-     * ======================================================
-     * HELPER NOTIFIKASI WHATSAPP KE KETUA TIM
-     * ======================================================
-     */
     private function getInfoNotifikasiLaporan(int $laporanId)
     {
         return DB::table('tb_laporan_kegiatan as l')
@@ -859,7 +775,7 @@ class LaporanKegiatanController extends Controller
                 'l.catatan',
                 'l.tanggal_laporan',
                 'k.nama_kegiatan',
-                DB::raw('COALESCE(ta.catatan, k.lokasi) as lokasi'),
+                'k.lokasi',
                 't.nama_tim',
                 'ketua.name as nama_ketua',
                 'ketua.no_hp as no_hp_ketua',
@@ -943,9 +859,6 @@ class LaporanKegiatanController extends Controller
         }
     }
 
-    /**
-     * Mengunggah dokumen ke Google Drive di luar transaksi database.
-     */
     private function uploadDokumenKeDrive(array $dokumen): array
     {
         $googleDrive = app(GoogleDriveService::class);
@@ -1078,7 +991,7 @@ class LaporanKegiatanController extends Controller
 
         $masihAdaTranslok = DB::table('tb_translok_alokasi')
             ->where('kegiatan_id', $kegiatanId)
-            ->whereIn('status', ['draft', 'disetujui'])
+            ->where('status', '!=', 'selesai')
             ->exists();
 
         DB::table('tb_kegiatan')
@@ -1126,24 +1039,24 @@ class LaporanKegiatanController extends Controller
             ->where('l.id', $id)
             ->select(
                 'l.*',
-                DB::raw("IF(l.translok_alokasi_id IS NOT NULL, 'translok', 'reguler') as jenis_penugasan"),
-                DB::raw('COALESCE(p.ditugaskan_kepada, ta.pegawai_id) as ditugaskan_kepada'),
-                DB::raw('COALESCE(p.ditugaskan_oleh, ta.dialokasikan_oleh) as ditugaskan_oleh'),
+                DB::raw('CASE WHEN l.translok_alokasi_id IS NOT NULL THEN 1 ELSE 0 END as is_translok'),
+                DB::raw('COALESCE(p.ditugaskan_kepada, ta.user_id) as ditugaskan_kepada'),
+                'p.ditugaskan_oleh',
                 DB::raw('COALESCE(p.status, ta.status) as status_penugasan'),
                 'k.id as kegiatan_id',
                 'k.nama_kegiatan',
                 'k.uraian_kegiatan',
-                DB::raw('COALESCE(ta.catatan, k.lokasi) as lokasi'),
-                DB::raw('COALESCE(ta.tanggal_mulai, k.tanggal_mulai) as tanggal_mulai'),
-                DB::raw('COALESCE(ta.tanggal_selesai, k.tanggal_selesai) as tanggal_selesai'),
+                'k.lokasi',
+                'k.tanggal_mulai',
+                'k.tanggal_selesai',
                 'k.volume_jam',
-                'ta.volume as volume_translok',
                 'k.status as status_kegiatan',
                 'u.name as nama_pelapor'
             )
             ->first();
 
         if ($laporan) {
+            $laporan->is_translok = (bool) $laporan->is_translok;
             $laporan->dokumen = $this->getDokumen($id);
         }
 
@@ -1155,7 +1068,7 @@ class LaporanKegiatanController extends Controller
         if ($user->role === 'pegawai') {
             $query->where(function ($q) use ($user) {
                 $q->where('p.ditugaskan_kepada', $user->id)
-                    ->orWhere('ta.pegawai_id', $user->id);
+                  ->orWhere('ta.user_id', $user->id);
             });
 
         } elseif ($user->role === 'ketua_tim') {
