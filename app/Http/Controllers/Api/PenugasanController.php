@@ -13,7 +13,7 @@ class PenugasanController extends Controller
 {
     /**
      * ======================================================
-     * DAFTAR PENUGASAN
+     * DAFTAR PENUGASAN (REGULER + TRANSLOK)
      * ======================================================
      */
     public function index(Request $request)
@@ -22,13 +22,30 @@ class PenugasanController extends Controller
             $user = $request->user();
             $role = $user->role ?? '';
 
-            $query = DB::table('tb_penugasan as p')
+            if (!in_array($role, [
+                'super_admin',
+                'pimpinan',
+                'operator',
+                'ketua_tim',
+                'pegawai'
+            ], true)) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Anda tidak memiliki akses untuk melihat penugasan.'
+                ], 403);
+            }
+
+            // 1. QUERY PENUGASAN REGULER (tb_penugasan)
+            $queryReguler = DB::table('tb_penugasan as p')
                 ->join('tb_kegiatan as k', 'k.id', '=', 'p.kegiatan_id')
                 ->join('tb_tim as t', 't.id', '=', 'k.tim_id')
                 ->join('users as penerima', 'penerima.id', '=', 'p.ditugaskan_kepada')
                 ->join('users as pemberi', 'pemberi.id', '=', 'p.ditugaskan_oleh')
                 ->select(
                     'p.id',
+                    'p.id as penugasan_id',
+                    DB::raw('NULL as translok_alokasi_id'),
+                    DB::raw('0 as is_translok'),
                     'p.kegiatan_id',
                     'p.ditugaskan_oleh',
                     'p.ditugaskan_kepada',
@@ -57,34 +74,22 @@ class PenugasanController extends Controller
                 );
 
             if ($role === 'ketua_tim') {
-                $query->where('t.ketua_id', $user->id);
-
+                $queryReguler->where('t.ketua_id', $user->id);
             } elseif ($role === 'pegawai') {
-                $query->where('p.ditugaskan_kepada', $user->id);
-
-            } elseif (!in_array($role, [
-                'super_admin',
-                'pimpinan',
-                'operator'
-            ], true)) {
-                return response()->json([
-                    'success' => false,
-                    'message' => 'Anda tidak memiliki akses untuk melihat penugasan.'
-                ], 403);
+                $queryReguler->where('p.ditugaskan_kepada', $user->id);
             }
 
             if ($request->filled('kegiatan_id')) {
-                $query->where('p.kegiatan_id', $request->kegiatan_id);
+                $queryReguler->where('p.kegiatan_id', $request->kegiatan_id);
             }
 
             if ($request->filled('status')) {
-                $query->where('p.status', $request->status);
+                $queryReguler->where('p.status', $request->status);
             }
 
             if ($request->filled('search')) {
                 $search = $request->search;
-
-                $query->where(function ($q) use ($search) {
+                $queryReguler->where(function ($q) use ($search) {
                     $q->where('k.nama_kegiatan', 'like', "%{$search}%")
                         ->orWhere('k.lokasi', 'like', "%{$search}%")
                         ->orWhere('t.nama_tim', 'like', "%{$search}%")
@@ -92,9 +97,83 @@ class PenugasanController extends Controller
                 });
             }
 
-            $data = $query
-                ->orderBy('p.created_at', 'desc')
-                ->get();
+            $dataReguler = $queryReguler->get()->map(function ($item) {
+                $item->is_translok = false;
+                return $item;
+            });
+
+            // 2. QUERY ALOKASI TRANSLOK (tb_translok_alokasi)
+            $queryTranslok = DB::table('tb_translok_alokasi as ta')
+                ->join('tb_kegiatan as k', 'k.id', '=', 'ta.kegiatan_id')
+                ->join('tb_tim as t', 't.id', '=', 'k.tim_id')
+                ->join('users as penerima', 'penerima.id', '=', 'ta.pegawai_id')
+                ->leftJoin('users as pemberi', 'pemberi.id', '=', 'ta.dialokasikan_oleh')
+                ->select(
+                    'ta.id',
+                    DB::raw('NULL as penugasan_id'),
+                    'ta.id as translok_alokasi_id',
+                    DB::raw('1 as is_translok'),
+                    'ta.kegiatan_id',
+                    'ta.dialokasikan_oleh as ditugaskan_oleh',
+                    'ta.pegawai_id as ditugaskan_kepada',
+                    'ta.status',
+                    'ta.catatan as catatan_penugasan',
+                    'ta.created_at as waktu_penugasan',
+                    DB::raw('NULL as reminded_h1_day_at'),
+                    DB::raw('NULL as reminded_h1_hour_at'),
+                    'ta.created_at',
+                    'ta.updated_at',
+
+                    'k.nama_kegiatan',
+                    'k.uraian_kegiatan',
+                    'k.lokasi',
+                    DB::raw('COALESCE(ta.tanggal_mulai, k.tanggal_mulai) as tanggal_mulai'),
+                    DB::raw('COALESCE(ta.tanggal_selesai, k.tanggal_selesai) as tanggal_selesai'),
+                    'k.volume_jam',
+                    'k.jam_mulai',
+                    'k.jam_selesai',
+                    'k.status as status_kegiatan',
+
+                    't.nama_tim',
+
+                    'penerima.name as nama_pegawai',
+                    'pemberi.name as nama_pemberi_tugas'
+                );
+
+            if ($role === 'ketua_tim') {
+                $queryTranslok->where('t.ketua_id', $user->id);
+            } elseif ($role === 'pegawai') {
+                $queryTranslok->where('ta.pegawai_id', $user->id);
+            }
+
+            if ($request->filled('kegiatan_id')) {
+                $queryTranslok->where('ta.kegiatan_id', $request->kegiatan_id);
+            }
+
+            if ($request->filled('status')) {
+                $queryTranslok->where('ta.status', $request->status);
+            }
+
+            if ($request->filled('search')) {
+                $search = $request->search;
+                $queryTranslok->where(function ($q) use ($search) {
+                    $q->where('k.nama_kegiatan', 'like', "%{$search}%")
+                        ->orWhere('k.lokasi', 'like', "%{$search}%")
+                        ->orWhere('t.nama_tim', 'like', "%{$search}%")
+                        ->orWhere('penerima.name', 'like', "%{$search}%");
+                });
+            }
+
+            $dataTranslok = $queryTranslok->get()->map(function ($item) {
+                $item->is_translok = true;
+                return $item;
+            });
+
+            // 3. GABUNGKAN & URUTKAN TERBARU
+            $data = $dataReguler
+                ->concat($dataTranslok)
+                ->sortByDesc('created_at')
+                ->values();
 
             return response()->json([
                 'success' => true,
@@ -107,7 +186,7 @@ class PenugasanController extends Controller
 
             return response()->json([
                 'success' => false,
-                'message' => 'Terjadi kesalahan saat mengambil data penugasan.'
+                'message' => 'Terjadi kesalahan saat mengambil data penugasan: ' . $e->getMessage()
             ], 500);
         }
     }
@@ -281,13 +360,11 @@ class PenugasanController extends Controller
                     'integer',
                     'exists:tb_kegiatan,id'
                 ],
-
                 'ditugaskan_kepada' => [
                     'required',
                     'integer',
                     'exists:users,id'
                 ],
-
                 'catatan_penugasan' => [
                     'nullable',
                     'string'
@@ -297,11 +374,9 @@ class PenugasanController extends Controller
                 'kegiatan_id.required' => 'Kegiatan wajib dipilih.',
                 'kegiatan_id.integer' => 'ID kegiatan tidak valid.',
                 'kegiatan_id.exists' => 'Kegiatan tidak ditemukan.',
-
                 'ditugaskan_kepada.required' => 'Pegawai yang ditugaskan wajib dipilih.',
                 'ditugaskan_kepada.integer' => 'ID pegawai tidak valid.',
                 'ditugaskan_kepada.exists' => 'Pegawai tidak ditemukan.',
-
                 'catatan_penugasan.string' => 'Catatan penugasan harus berupa teks.'
             ]
         );
@@ -399,7 +474,6 @@ class PenugasanController extends Controller
 
             $data = $this->getDetailPenugasan($penugasanId);
 
-            // Kirim notifikasi WhatsApp setelah response dikirim ke aplikasi
             app()->terminating(function () use ($data) {
                 try {
                     $this->notifyPegawaiPenugasanBaru($data);
@@ -509,7 +583,6 @@ class PenugasanController extends Controller
                 ], 403);
             }
 
-            // Simpan ID pegawai lama sebelum di-update
             $pegawaiIdLama = $penugasan->ditugaskan_kepada;
 
             $validator = Validator::make(
@@ -521,7 +594,6 @@ class PenugasanController extends Controller
                         'integer',
                         'exists:users,id'
                     ],
-
                     'catatan_penugasan' => [
                         'sometimes',
                         'nullable',
@@ -532,7 +604,6 @@ class PenugasanController extends Controller
                     'ditugaskan_kepada.required' => 'Pegawai yang ditugaskan wajib dipilih.',
                     'ditugaskan_kepada.integer' => 'ID pegawai tidak valid.',
                     'ditugaskan_kepada.exists' => 'Pegawai tidak ditemukan.',
-
                     'catatan_penugasan.string' => 'Catatan penugasan harus berupa teks.'
                 ]
             );
@@ -632,7 +703,6 @@ class PenugasanController extends Controller
             if (array_key_exists('ditugaskan_kepada', $validated)) {
                 $update['ditugaskan_kepada'] = $validated['ditugaskan_kepada'];
 
-                // Reset status reminder agar pegawai pengganti tetap mendapat pengingat H-1 hari & H-1 jam
                 if ($pegawaiDiganti) {
                     $update['reminded_h1_day_at'] = null;
                     $update['reminded_h1_hour_at'] = null;
@@ -651,7 +721,6 @@ class PenugasanController extends Controller
 
             $data = $this->getDetailPenugasan($id);
 
-            // Kirim notifikasi WhatsApp jika penerima tugas diganti ke pegawai lain
             if ($pegawaiDiganti) {
                 $pegawaiIdBaru = $validated['ditugaskan_kepada'];
 
@@ -834,7 +903,6 @@ class PenugasanController extends Controller
         $catatan         = !empty($penugasan->catatan_penugasan) ? $penugasan->catatan_penugasan : '-';
         $waktu           = $this->formatWaktuKegiatan($penugasan);
 
-        // 1. Kirim pesan ke Pegawai sebelumnya
         if ($pegawaiLama && !empty($pegawaiLama->no_hp)) {
             $pesanPegawaiLama = "*PEMBERITAHUAN PENGALIHAN PENUGASAN*\n\n"
                 . "Halo *{$pegawaiLama->name}*,\n"
@@ -848,7 +916,6 @@ class PenugasanController extends Controller
             $this->sendWhatsApp($pegawaiLama->no_hp, $pesanPegawaiLama);
         }
 
-        // 2. Kirim pesan ke Pegawai pengganti (yang baru)
         if ($pegawaiBaru && !empty($pegawaiBaru->no_hp)) {
             $pesanPegawaiBaru = "*PEMBERITAHUAN PENUGASAN DIALIHKAN*\n\n"
                 . "Halo *{$pegawaiBaru->name}*,\n"
@@ -874,7 +941,6 @@ class PenugasanController extends Controller
                 return;
             }
 
-            // Normalisasi nomor HP (hapus karakter non-angka, ubah awalan 0 menjadi 62)
             $nomor = preg_replace('/[^0-9]/', '', $target);
             if (str_starts_with($nomor, '0')) {
                 $nomor = '62' . substr($nomor, 1);
@@ -909,12 +975,7 @@ class PenugasanController extends Controller
     /**
      * ======================================================
      * PEMERIKSAAN BENTROK JADWAL PEGAWAI
-     * ======================================================
-     */
-    /**
-     * ======================================================
-     * PEMERIKSAAN BENTROK JADWAL PEGAWAI
-     * (Cek ke tb_penugasan DAN tb_kegiatan_petugas / Translok)
+     * (Cek ke tb_penugasan DAN tb_translok_alokasi)
      * ======================================================
      */
     private function pegawaiMemilikiBentrok(
@@ -922,7 +983,6 @@ class PenugasanController extends Controller
         $kegiatan,
         $excludePenugasanId = null
     ): bool {
-        // 1. CEK BENTROK DI TB_PENUGASAN (Kegiatan Reguler)
         $volumeBaru = (float) ($kegiatan->volume_jam ?? 0);
 
         $jamBaruTidakLengkap =
@@ -988,6 +1048,9 @@ class PenugasanController extends Controller
             ->where('p.id', $id)
             ->select(
                 'p.id',
+                'p.id as penugasan_id',
+                DB::raw('NULL as translok_alokasi_id'),
+                DB::raw('0 as is_translok'),
                 'p.kegiatan_id',
                 'p.ditugaskan_oleh',
                 'p.ditugaskan_kepada',
