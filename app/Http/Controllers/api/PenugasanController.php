@@ -911,18 +911,25 @@ class PenugasanController extends Controller
      * PEMERIKSAAN BENTROK JADWAL PEGAWAI
      * ======================================================
      */
+    /**
+     * ======================================================
+     * PEMERIKSAAN BENTROK JADWAL PEGAWAI
+     * (Cek ke tb_penugasan DAN tb_kegiatan_petugas / Translok)
+     * ======================================================
+     */
     private function pegawaiMemilikiBentrok(
         $pegawaiId,
         $kegiatan,
         $excludePenugasanId = null
     ): bool {
+        // 1. CEK BENTROK DI TB_PENUGASAN (Kegiatan Reguler)
         $volumeBaru = (float) ($kegiatan->volume_jam ?? 0);
 
         $jamBaruTidakLengkap =
             empty($kegiatan->jam_mulai) ||
             empty($kegiatan->jam_selesai);
 
-        $query = DB::table('tb_penugasan as p')
+        $queryPenugasan = DB::table('tb_penugasan as p')
             ->join('tb_kegiatan as k', 'k.id', '=', 'p.kegiatan_id')
             ->where('p.ditugaskan_kepada', $pegawaiId)
             ->where('p.status', 'proses')
@@ -930,27 +937,40 @@ class PenugasanController extends Controller
             ->where('k.tanggal_selesai', '>=', $kegiatan->tanggal_mulai);
 
         if ($excludePenugasanId !== null) {
-            $query->where('p.id', '!=', $excludePenugasanId);
+            $queryPenugasan->where('p.id', '!=', $excludePenugasanId);
         }
 
         if ($volumeBaru >= 8 || $jamBaruTidakLengkap) {
-            return $query->exists();
+            $bentrokPenugasan = $queryPenugasan->exists();
+        } else {
+            $queryPenugasan->where(function ($q) use ($kegiatan) {
+                $q->where('k.volume_jam', '>=', 8)
+                    ->orWhereNull('k.jam_mulai')
+                    ->orWhereNull('k.jam_selesai')
+                    ->orWhere(function ($jam) use ($kegiatan) {
+                        $jam->where('k.volume_jam', '<', 8)
+                            ->whereNotNull('k.jam_mulai')
+                            ->whereNotNull('k.jam_selesai')
+                            ->where('k.jam_mulai', '<', $kegiatan->jam_selesai)
+                            ->where('k.jam_selesai', '>', $kegiatan->jam_mulai);
+                    });
+            });
+
+            $bentrokPenugasan = $queryPenugasan->exists();
         }
 
-        $query->where(function ($q) use ($kegiatan) {
-            $q->where('k.volume_jam', '>=', 8)
-                ->orWhereNull('k.jam_mulai')
-                ->orWhereNull('k.jam_selesai')
-                ->orWhere(function ($jam) use ($kegiatan) {
-                    $jam->where('k.volume_jam', '<', 8)
-                        ->whereNotNull('k.jam_mulai')
-                        ->whereNotNull('k.jam_selesai')
-                        ->where('k.jam_mulai', '<', $kegiatan->jam_selesai)
-                        ->where('k.jam_selesai', '>', $kegiatan->jam_mulai);
-                });
-        });
+        if ($bentrokPenugasan) {
+            return true;
+        }
 
-        return $query->exists();
+        $bentrokTranslok = DB::table('tb_translok_alokasi')
+            ->where('pegawai_id', $pegawaiId)
+            ->whereIn('status', ['draft', 'disetujui', 'selesai'])
+            ->where('tanggal_mulai', '<=', $kegiatan->tanggal_selesai)
+            ->where('tanggal_selesai', '>=', $kegiatan->tanggal_mulai)
+            ->exists();
+
+        return $bentrokTranslok;
     }
 
     /**
