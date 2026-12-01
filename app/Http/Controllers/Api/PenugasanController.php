@@ -33,13 +33,14 @@ class PenugasanController extends Controller
         return $default;
     }
 
-    private function getTranslokColumnMap(): array
+   private function getTranslokColumnMap(): array
     {
         $ktCols = Schema::hasTable('tb_kegiatan_translok')
             ? Schema::getColumnListing('tb_kegiatan_translok')
             : [];
 
-        $namaCol = $this->resolveColumn('tb_kegiatan_translok', [
+        $namaCol =$this->resolveColumn('tb_kegiatan_translok', [
+            'ur_giat',
             'nama_kegiatan',
             'nama_translok',
             'nama_kegiatan_translok',
@@ -51,12 +52,11 @@ class PenugasanController extends Controller
             'keterangan',
         ]);
 
-        // Fallback: ambil kolom non-id/non-timestamp pertama jika nama standar tidak ada
         if ($namaCol === null && !empty($ktCols)) {
-            $ignored = ['id', 'tim_id', 'kegiatan_id', 'created_by', 'updated_by', 'status', 'created_at', 'updated_at', 'deleted_at'];
-            foreach ($ktCols as $col) {
+            $ignored = ['id', 'tahun', 'tim_id', 'kegiatan_id', 'created_by', 'updated_by', 'status', 'is_active', 'created_at', 'updated_at', 'deleted_at'];
+            foreach ($ktCols as$col) {
                 if (!in_array($col, $ignored, true) && !str_ends_with($col, '_id') && !str_starts_with($col, 'tanggal_')) {
-                    $namaCol = $col;
+                    $namaCol =$col;
                     break;
                 }
             }
