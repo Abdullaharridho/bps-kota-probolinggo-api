@@ -39,7 +39,7 @@ class PenugasanController extends Controller
             $dataReguler = collect();
             $dataTranslok = collect();
 
-            // 1. QUERY PENUGASAN REGULER (tb_penugasan)
+            // 1. QUERY PENUGASAN REGULER (tb_penugasan -> tb_kegiatan)
             if ($jenisFilter === '' || $jenisFilter === 'reguler') {
                 $queryReguler = DB::table('tb_penugasan as p')
                     ->join('tb_kegiatan as k', 'k.id', '=', 'p.kegiatan_id')
@@ -71,10 +71,7 @@ class PenugasanController extends Controller
                         'k.status as status_kegiatan',
                         'k.status_dinas',
 
-                        DB::raw('NULL as translok_master_id'),
-                        DB::raw('NULL as volume_translok'),
-                        DB::raw('NULL as disetujui_oleh'),
-                        DB::raw('NULL as disetujui_pada'),
+                        DB::raw('NULL as jumlah_hari'),
 
                         't.nama_tim',
                         'penerima.name as nama_pegawai',
@@ -108,18 +105,17 @@ class PenugasanController extends Controller
                 $dataReguler = $queryReguler->get();
             }
 
-            // 2. QUERY ALOKASI TRANSLOK (tb_translok_alokasi)
+            // 2. QUERY ALOKASI TRANSLOK (tb_translok_alokasi -> tb_kegiatan_translok)
             if ($jenisFilter === '' || $jenisFilter === 'translok') {
                 $queryTranslok = DB::table('tb_translok_alokasi as ta')
-                    ->join('tb_kegiatan as k', 'k.id', '=', 'ta.kegiatan_id')
-                    ->join('tb_tim as t', 't.id', '=', 'k.tim_id')
+                    ->join('tb_kegiatan_translok as kt', 'kt.id', '=', 'ta.kegiatan_translok_id')
+                    ->join('tb_tim as t', 't.id', '=', 'kt.tim_id')
                     ->join('users as penerima', 'penerima.id', '=', 'ta.pegawai_id')
                     ->leftJoin('users as pemberi', 'pemberi.id', '=', 'ta.dialokasikan_oleh')
-                    ->leftJoin('users as penyetuju', 'penyetuju.id', '=', 'ta.disetujui_oleh')
                     ->select(
                         'ta.id',
                         DB::raw("'translok' as jenis_penugasan"),
-                        'ta.kegiatan_id',
+                        'ta.kegiatan_translok_id as kegiatan_id',
                         'ta.dialokasikan_oleh as ditugaskan_oleh',
                         'ta.pegawai_id as ditugaskan_kepada',
                         'ta.status',
@@ -130,21 +126,18 @@ class PenugasanController extends Controller
                         'ta.created_at',
                         'ta.updated_at',
 
-                        'k.nama_kegiatan',
-                        'k.uraian_kegiatan',
-                        'k.lokasi',
-                        DB::raw('COALESCE(ta.tanggal_mulai, k.tanggal_mulai) as tanggal_mulai'),
-                        DB::raw('COALESCE(ta.tanggal_selesai, k.tanggal_selesai) as tanggal_selesai'),
-                        'k.volume_jam',
-                        'k.jam_mulai',
-                        'k.jam_selesai',
-                        'k.status as status_kegiatan',
-                        'k.status_dinas',
+                        'kt.nama_kegiatan',
+                        'kt.uraian_kegiatan',
+                        'kt.lokasi',
+                        'kt.tanggal_mulai',
+                        'kt.tanggal_selesai',
+                        DB::raw('NULL as volume_jam'),
+                        DB::raw('NULL as jam_mulai'),
+                        DB::raw('NULL as jam_selesai'),
+                        'kt.status as status_kegiatan',
+                        DB::raw("'luar_kantor' as status_dinas"),
 
-                        'ta.translok_master_id',
-                        'ta.volume_translok',
-                        'penyetuju.name as disetujui_oleh',
-                        'ta.disetujui_pada',
+                        'ta.jumlah_hari',
 
                         't.nama_tim',
                         'penerima.name as nama_pegawai',
@@ -158,7 +151,7 @@ class PenugasanController extends Controller
                 }
 
                 if ($request->filled('kegiatan_id')) {
-                    $queryTranslok->where('ta.kegiatan_id', $request->kegiatan_id);
+                    $queryTranslok->where('ta.kegiatan_translok_id', $request->kegiatan_id);
                 }
 
                 if ($request->filled('status')) {
@@ -168,8 +161,8 @@ class PenugasanController extends Controller
                 if ($request->filled('search')) {
                     $search = $request->search;
                     $queryTranslok->where(function ($q) use ($search) {
-                        $q->where('k.nama_kegiatan', 'like', "%{$search}%")
-                            ->orWhere('k.lokasi', 'like', "%{$search}%")
+                        $q->where('kt.nama_kegiatan', 'like', "%{$search}%")
+                            ->orWhere('kt.lokasi', 'like', "%{$search}%")
                             ->orWhere('t.nama_tim', 'like', "%{$search}%")
                             ->orWhere('penerima.name', 'like', "%{$search}%");
                     });
@@ -266,6 +259,7 @@ class PenugasanController extends Controller
             $anggotaTim = DB::table('tb_anggota_tim as a')
                 ->join('users as u', 'u.id', '=', 'a.pegawai_id')
                 ->where('a.tim_id', $kegiatan->tim_id)
+                ->where('u.status', 'aktif')
                 ->select(
                     'u.id',
                     'u.name'
@@ -987,7 +981,7 @@ class PenugasanController extends Controller
     /**
      * ======================================================
      * PEMERIKSAAN BENTROK JADWAL PEGAWAI
-     * (Cek ke tb_penugasan DAN tb_translok_alokasi)
+     * (Cek ke tb_penugasan DAN tb_translok_alokasi + tb_kegiatan_translok)
      * ======================================================
      */
     private function pegawaiMemilikiBentrok(
@@ -1035,11 +1029,13 @@ class PenugasanController extends Controller
             return true;
         }
 
-        $bentrokTranslok = DB::table('tb_translok_alokasi')
-            ->where('pegawai_id', $pegawaiId)
-            ->whereIn('status', ['draft', 'disetujui', 'selesai'])
-            ->where('tanggal_mulai', '<=', $kegiatan->tanggal_selesai)
-            ->where('tanggal_selesai', '>=', $kegiatan->tanggal_mulai)
+        $bentrokTranslok = DB::table('tb_translok_alokasi as ta')
+            ->join('tb_kegiatan_translok as kt', 'kt.id', '=', 'ta.kegiatan_translok_id')
+            ->where('ta.pegawai_id', $pegawaiId)
+            ->whereIn('ta.status', ['draft', 'final'])
+            ->where('kt.status', '!=', 'dibatalkan')
+            ->where('kt.tanggal_mulai', '<=', $kegiatan->tanggal_selesai)
+            ->where('kt.tanggal_selesai', '>=', $kegiatan->tanggal_mulai)
             ->exists();
 
         return $bentrokTranslok;
@@ -1083,10 +1079,7 @@ class PenugasanController extends Controller
                 'k.status as status_kegiatan',
                 'k.status_dinas',
 
-                DB::raw('NULL as translok_master_id'),
-                DB::raw('NULL as volume_translok'),
-                DB::raw('NULL as disetujui_oleh'),
-                DB::raw('NULL as disetujui_pada'),
+                DB::raw('NULL as jumlah_hari'),
 
                 't.nama_tim',
                 't.ketua_id',
@@ -1104,16 +1097,15 @@ class PenugasanController extends Controller
     private function getDetailTranslok($id)
     {
         return DB::table('tb_translok_alokasi as ta')
-            ->join('tb_kegiatan as k', 'k.id', '=', 'ta.kegiatan_id')
-            ->join('tb_tim as t', 't.id', '=', 'k.tim_id')
+            ->join('tb_kegiatan_translok as kt', 'kt.id', '=', 'ta.kegiatan_translok_id')
+            ->join('tb_tim as t', 't.id', '=', 'kt.tim_id')
             ->join('users as penerima', 'penerima.id', '=', 'ta.pegawai_id')
             ->leftJoin('users as pemberi', 'pemberi.id', '=', 'ta.dialokasikan_oleh')
-            ->leftJoin('users as penyetuju', 'penyetuju.id', '=', 'ta.disetujui_oleh')
             ->where('ta.id', $id)
             ->select(
                 'ta.id',
                 DB::raw("'translok' as jenis_penugasan"),
-                'ta.kegiatan_id',
+                'ta.kegiatan_translok_id as kegiatan_id',
                 'ta.dialokasikan_oleh as ditugaskan_oleh',
                 'ta.pegawai_id as ditugaskan_kepada',
                 'ta.status',
@@ -1124,21 +1116,18 @@ class PenugasanController extends Controller
                 'ta.created_at',
                 'ta.updated_at',
 
-                'k.nama_kegiatan',
-                'k.uraian_kegiatan',
-                'k.lokasi',
-                DB::raw('COALESCE(ta.tanggal_mulai, k.tanggal_mulai) as tanggal_mulai'),
-                DB::raw('COALESCE(ta.tanggal_selesai, k.tanggal_selesai) as tanggal_selesai'),
-                'k.volume_jam',
-                'k.jam_mulai',
-                'k.jam_selesai',
-                'k.status as status_kegiatan',
-                'k.status_dinas',
+                'kt.nama_kegiatan',
+                'kt.uraian_kegiatan',
+                'kt.lokasi',
+                'kt.tanggal_mulai',
+                'kt.tanggal_selesai',
+                DB::raw('NULL as volume_jam'),
+                DB::raw('NULL as jam_mulai'),
+                DB::raw('NULL as jam_selesai'),
+                'kt.status as status_kegiatan',
+                DB::raw("'luar_kantor' as status_dinas"),
 
-                'ta.translok_master_id',
-                'ta.volume_translok',
-                'penyetuju.name as disetujui_oleh',
-                'ta.disetujui_pada',
+                'ta.jumlah_hari',
 
                 't.nama_tim',
                 't.ketua_id',
