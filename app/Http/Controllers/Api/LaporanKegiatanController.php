@@ -14,16 +14,13 @@ use Throwable;
 
 class LaporanKegiatanController extends Controller
 {
-    private const TABEL_TRANSLOK = '`tb_translok_alokasi`';
-
     public function index(Request $request)
     {
         $user = $request->user();
-        $ta = self::TABEL_TRANSLOK;
 
         $query = DB::table('tb_laporan_kegiatan as l')
             ->leftJoin('tb_penugasan as p', 'p.id', '=', 'l.penugasan_id')
-            ->leftJoin(DB::raw("{$ta} as ta"), 'ta.id', '=', 'l.translok_alokasi_id')
+            ->leftJoin('tb_translok_alokasi as ta', 'ta.id', '=', 'l.translok_alokasi_id')
             ->join('tb_kegiatan as k', function ($join) {
                 $join->on('k.id', '=', DB::raw('COALESCE(p.kegiatan_id, ta.kegiatan_id)'));
             })
@@ -83,11 +80,10 @@ class LaporanKegiatanController extends Controller
     public function show(Request $request, $id)
     {
         $user = $request->user();
-        $ta = self::TABEL_TRANSLOK;
 
         $query = DB::table('tb_laporan_kegiatan as l')
             ->leftJoin('tb_penugasan as p', 'p.id', '=', 'l.penugasan_id')
-            ->leftJoin(DB::raw("{$ta} as ta"), 'ta.id', '=', 'l.translok_alokasi_id')
+            ->leftJoin('tb_translok_alokasi as ta', 'ta.id', '=', 'l.translok_alokasi_id')
             ->join('tb_kegiatan as k', function ($join) {
                 $join->on('k.id', '=', DB::raw('COALESCE(p.kegiatan_id, ta.kegiatan_id)'));
             })
@@ -139,7 +135,6 @@ class LaporanKegiatanController extends Controller
         @set_time_limit(120);
 
         $user = $request->user();
-        $ta = self::TABEL_TRANSLOK;
 
         if ($user->role !== 'pegawai') {
             return response()->json([
@@ -150,7 +145,7 @@ class LaporanKegiatanController extends Controller
 
         $validator = Validator::make($request->all(), [
             'penugasan_id' => ['nullable', 'required_without:translok_alokasi_id', 'integer', 'exists:tb_penugasan,id'],
-            'translok_alokasi_id' => ['nullable', 'required_without:penugasan_id', 'integer', 'exists:tb_translok alokasi,id'],
+            'translok_alokasi_id' => ['nullable', 'required_without:penugasan_id', 'integer', 'exists:tb_translok_alokasi,id'],
             'catatan' => ['required', 'string'],
             'dokumen' => ['nullable', 'array'],
             'dokumen.*.foto' => ['required_with:dokumen', 'image', 'mimes:jpg,jpeg,png,webp', 'max:5120'],
@@ -191,7 +186,7 @@ class LaporanKegiatanController extends Controller
 
         try {
             if ($isTranslok) {
-                $translokAwal = DB::table(DB::raw($ta))
+                $translokAwal = DB::table('tb_translok_alokasi')
                     ->where('id', $validated['translok_alokasi_id'])
                     ->first();
 
@@ -280,13 +275,12 @@ class LaporanKegiatanController extends Controller
                 $user,
                 $validated,
                 $isTranslok,
-                $uploadedFiles,
-                $ta
+                $uploadedFiles
             ) {
                 $now = now();
 
                 if ($isTranslok) {
-                    $translok = DB::table(DB::raw($ta))
+                    $translok = DB::table('tb_translok_alokasi')
                         ->where('id', $validated['translok_alokasi_id'])
                         ->lockForUpdate()
                         ->first();
@@ -310,7 +304,7 @@ class LaporanKegiatanController extends Controller
                             'updated_at' => $now,
                         ]);
 
-                    DB::table(DB::raw($ta))
+                    DB::table('tb_translok_alokasi')
                         ->where('id', $translok->id)
                         ->update([
                             'status' => 'selesai',
@@ -434,7 +428,6 @@ class LaporanKegiatanController extends Controller
         @set_time_limit(120);
 
         $user = $request->user();
-        $ta = self::TABEL_TRANSLOK;
 
         if ($user->role !== 'pegawai') {
             return response()->json([
@@ -489,8 +482,7 @@ class LaporanKegiatanController extends Controller
                 $id,
                 $validated,
                 $uploadedFiles,
-                &$oldFilePaths,
-                $ta
+                &$oldFilePaths
             ) {
                 $laporan = DB::table('tb_laporan_kegiatan')
                     ->where('id', $id)
@@ -548,13 +540,13 @@ class LaporanKegiatanController extends Controller
                 }
 
                 if (!empty($laporan->translok_alokasi_id)) {
-                    $translok = DB::table(DB::raw($ta))
+                    $translok = DB::table('tb_translok_alokasi')
                         ->where('id', $laporan->translok_alokasi_id)
                         ->lockForUpdate()
                         ->first();
 
                     if ($translok) {
-                        DB::table(DB::raw($ta))
+                        DB::table('tb_translok_alokasi')
                             ->where('id', $translok->id)
                             ->update([
                                 'status' => 'selesai',
@@ -633,7 +625,6 @@ class LaporanKegiatanController extends Controller
     public function destroy(Request $request, $id)
     {
         $user = $request->user();
-        $ta = self::TABEL_TRANSLOK;
 
         if ($user->role !== 'pegawai') {
             return response()->json([
@@ -650,8 +641,7 @@ class LaporanKegiatanController extends Controller
                 $user,
                 $id,
                 &$filePaths,
-                &$infoNotifikasi,
-                $ta
+                &$infoNotifikasi
             ) {
                 $laporan = DB::table('tb_laporan_kegiatan')
                     ->where('id', $id)
@@ -685,11 +675,11 @@ class LaporanKegiatanController extends Controller
                     ->delete();
 
                 if (!empty($laporan->translok_alokasi_id)) {
-                    $translok = DB::table(DB::raw($ta))
+                    $translok = DB::table('tb_translok_alokasi')
                         ->where('id', $laporan->translok_alokasi_id)
                         ->first();
 
-                    DB::table(DB::raw($ta))
+                    DB::table('tb_translok_alokasi')
                         ->where('id', $laporan->translok_alokasi_id)
                         ->update([
                             'status' => 'disetujui',
@@ -770,11 +760,9 @@ class LaporanKegiatanController extends Controller
 
     private function getInfoNotifikasiLaporan(int $laporanId)
     {
-        $ta = self::TABEL_TRANSLOK;
-
         return DB::table('tb_laporan_kegiatan as l')
             ->leftJoin('tb_penugasan as p', 'p.id', '=', 'l.penugasan_id')
-            ->leftJoin(DB::raw("{$ta} as ta"), 'ta.id', '=', 'l.translok_alokasi_id')
+            ->leftJoin('tb_translok_alokasi as ta', 'ta.id', '=', 'l.translok_alokasi_id')
             ->join('tb_kegiatan as k', function ($join) {
                 $join->on('k.id', '=', DB::raw('COALESCE(p.kegiatan_id, ta.kegiatan_id)'));
             })
@@ -931,12 +919,11 @@ class LaporanKegiatanController extends Controller
     public function previewDokumen(Request $request, $id)
     {
         $user = $request->user();
-        $ta = self::TABEL_TRANSLOK;
 
         $query = DB::table('tb_dokumen_kegiatan as d')
             ->join('tb_laporan_kegiatan as l', 'l.id', '=', 'd.laporan_kegiatan_id')
             ->leftJoin('tb_penugasan as p', 'p.id', '=', 'l.penugasan_id')
-            ->leftJoin(DB::raw("{$ta} as ta"), 'ta.id', '=', 'l.translok_alokasi_id')
+            ->leftJoin('tb_translok_alokasi as ta', 'ta.id', '=', 'l.translok_alokasi_id')
             ->join('tb_kegiatan as k', function ($join) {
                 $join->on('k.id', '=', DB::raw('COALESCE(p.kegiatan_id, ta.kegiatan_id)'));
             })
@@ -996,14 +983,12 @@ class LaporanKegiatanController extends Controller
 
     private function perbaruiStatusKegiatan(int $kegiatanId): void
     {
-        $ta = self::TABEL_TRANSLOK;
-
         $masihAdaPenugasan = DB::table('tb_penugasan')
             ->where('kegiatan_id', $kegiatanId)
             ->where('status', '!=', 'selesai')
             ->exists();
 
-        $masihAdaTranslok = DB::table(DB::raw($ta))
+        $masihAdaTranslok = DB::table('tb_translok_alokasi')
             ->where('kegiatan_id', $kegiatanId)
             ->where('status', '!=', 'selesai')
             ->exists();
@@ -1043,11 +1028,9 @@ class LaporanKegiatanController extends Controller
 
     private function getDetailLaporan(int $id)
     {
-        $ta = self::TABEL_TRANSLOK;
-
         $laporan = DB::table('tb_laporan_kegiatan as l')
             ->leftJoin('tb_penugasan as p', 'p.id', '=', 'l.penugasan_id')
-            ->leftJoin(DB::raw("{$ta} as ta"), 'ta.id', '=', 'l.translok_alokasi_id')
+            ->leftJoin('tb_translok_alokasi as ta', 'ta.id', '=', 'l.translok_alokasi_id')
             ->join('tb_kegiatan as k', function ($join) {
                 $join->on('k.id', '=', DB::raw('COALESCE(p.kegiatan_id, ta.kegiatan_id)'));
             })
