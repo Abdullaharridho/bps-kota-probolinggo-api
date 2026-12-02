@@ -24,6 +24,7 @@ use Illuminate\Support\Facades\Route;
 
 Route::post('/login', [AuthController::class, 'login']);
 Route::post('/biometric/login', [AuthController::class, 'biometricLogin']);
+Route::post('/biometric/reset-password', [AuthController::class, 'biometricResetPassword']);
 
 Route::post('/activity-log', [ActivityLogController::class, 'store']);
 Route::get('/activity-statistics', [ActivityLogController::class, 'statistics']);

@@ -303,4 +303,55 @@ class AuthController extends Controller
             ],
         ]);
     }
+    public function biometricResetPassword(Request $request)
+    {
+        $validated = $request->validate([
+            'credential_id' => ['required', 'string', 'max:255'],
+            'password' => ['required', 'string', 'min:8', 'confirmed'],
+        ]);
+
+        $credential = DB::table('biometric_credentials')
+            ->where('credential_id', $validated['credential_id'])
+            ->where('is_active', true)
+            ->first();
+
+        if (!$credential) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Credential biometrik tidak valid atau sudah tidak aktif.',
+            ], 401);
+        }
+
+        $user = DB::table('users')
+            ->where('id', $credential->user_id)
+            ->first();
+
+        if (!$user) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Akun pengguna tidak ditemukan.',
+            ], 404);
+        }
+
+        if (Hash::check($validated['password'], $user->password)) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Password baru harus berbeda dari password sebelumnya.',
+            ], 422);
+        }
+
+        DB::table('users')
+            ->where('id', $user->id)
+            ->update([
+                'password' => Hash::make($validated['password']),
+                'updated_at' => now(),
+            ]);
+
+        $this->deleteAllUserTokens($user->id);
+
+        return response()->json([
+            'success' => true,
+            'message' => 'Password berhasil direset. Silakan login dengan password baru.',
+        ]);
+    }
 }
