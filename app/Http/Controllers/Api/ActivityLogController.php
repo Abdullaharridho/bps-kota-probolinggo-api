@@ -12,7 +12,6 @@ class ActivityLogController extends Controller
 {
     /**
      * Mencatat aktivitas pengguna anonim.
-     *
      * Endpoint ini bersifat PUBLIC.
      */
     public function store(Request $request)
@@ -23,7 +22,6 @@ class ActivityLogController extends Controller
                 'string',
                 'max:100',
             ],
-
             'event' => [
                 'required',
                 'string',
@@ -34,26 +32,22 @@ class ActivityLogController extends Controller
                     'app_close',
                 ]),
             ],
-
             'screen' => [
                 'nullable',
                 'string',
                 'max:100',
             ],
-
             'device_model' => [
                 'nullable',
                 'string',
                 'max:255',
             ],
-
             'android_version' => [
                 'nullable',
                 'integer',
                 'min:21',
                 'max:100',
             ],
-
             'metadata' => [
                 'nullable',
                 'array',
@@ -79,10 +73,25 @@ class ActivityLogController extends Controller
     }
 
     /**
+     * Menghitung jumlah pengguna yang sedang aktif saat ini (realtime).
+     * Pengguna dianggap aktif jika log terakhirnya bukan 'app_close'
+     * dalam rentang $timeoutMinutes terakhir.
+     */
+    private function getActiveUsersCount(int $timeoutMinutes = 15): int
+    {
+        $latestLogIds = ActivityLog::query()
+            ->select(DB::raw('MAX(id) as id'))
+            ->where('created_at', '>=', now()->subMinutes($timeoutMinutes))
+            ->groupBy('anonymous_id');
+
+        return ActivityLog::query()
+            ->whereIn('id', $latestLogIds)
+            ->where('event', '!=', 'app_close')
+            ->count();
+    }
+
+    /**
      * Statistik penggunaan aplikasi untuk pengguna PUBLIC.
-     *
-     * Endpoint ini hanya mengembalikan statistik agregat
-     * yang aman ditampilkan kepada pengguna umum.
      */
     public function statistics(Request $request)
     {
@@ -91,7 +100,6 @@ class ActivityLogController extends Controller
                 'nullable',
                 'date',
             ],
-
             'end_date' => [
                 'nullable',
                 'date',
@@ -111,28 +119,15 @@ class ActivityLogController extends Controller
                 $endDate . ' 23:59:59',
             ]);
 
-        /*
-         * Jumlah anonymous_id unik.
-         *
-         * Ditampilkan sebagai:
-         * "Pengguna yang Mengakses"
-         */
         $uniqueUsers = (clone $query)
             ->distinct('anonymous_id')
             ->count('anonymous_id');
 
-        /*
-         * Total seluruh aktivitas yang tercatat.
-         */
         $totalAccess = (clone $query)
             ->count();
 
-        /*
-         * Statistik halaman yang paling banyak diakses.
-         *
-         * Hanya screen + total akses.
-         * Tidak membocorkan anonymous_id.
-         */
+        $activeUsers = $this->getActiveUsersCount(15);
+
         $screenStatistics = (clone $query)
             ->whereNotNull('screen')
             ->select(
@@ -146,82 +141,51 @@ class ActivityLogController extends Controller
 
         return response()->json([
             'success' => true,
-
             'period' => [
                 'start_date' => $startDate,
                 'end_date' => $endDate,
             ],
-
             'summary' => [
+                'active_users' => $activeUsers,
                 'users_accessing' => $uniqueUsers,
                 'total_access' => $totalAccess,
             ],
-
             'popular_screens' => $screenStatistics,
         ]);
     }
 
     /**
      * Statistik penggunaan aplikasi untuk SUPER ADMIN.
-     *
-     * Endpoint ini dapat memberikan informasi statistik
-     * yang lebih lengkap dibanding endpoint public.
      */
-   public function adminStatistics(Request $request)
-{
-    $validated = $request->validate([
-        'start_date' => ['nullable', 'date'],
-        'end_date' => ['nullable', 'date', 'after_or_equal:start_date'],
-    ]);
-
-    $startDate = $validated['start_date']
-        ?? now()->startOfMonth()->toDateString();
-
-    $endDate = $validated['end_date']
-        ?? now()->toDateString();
-
-    $query = ActivityLog::query()
-        ->whereBetween('created_at', [
-            $startDate . ' 00:00:00',
-            $endDate . ' 23:59:59',
+    public function adminStatistics(Request $request)
+    {
+        $validated = $request->validate([
+            'start_date' => ['nullable', 'date'],
+            'end_date' => ['nullable', 'date', 'after_or_equal:start_date'],
         ]);
 
-    /*
-    |--------------------------------------------------------------------------
-    | TOTAL PENGGUNA
-    |--------------------------------------------------------------------------
-    */
+        $startDate = $validated['start_date']
+            ?? now()->startOfMonth()->toDateString();
 
-    $uniqueUsers =
-        (clone $query)
+        $endDate = $validated['end_date']
+            ?? now()->toDateString();
+
+        $query = ActivityLog::query()
+            ->whereBetween('created_at', [
+                $startDate . ' 00:00:00',
+                $endDate . ' 23:59:59',
+            ]);
+
+        $uniqueUsers = (clone $query)
             ->distinct('anonymous_id')
             ->count('anonymous_id');
 
-    /*
-    |--------------------------------------------------------------------------
-    | TOTAL AKSES
-    |--------------------------------------------------------------------------
-    */
-
-    $totalAccess =
-        (clone $query)
+        $totalAccess = (clone $query)
             ->count();
 
-    /*
-    |--------------------------------------------------------------------------
-    | TOTAL DURASI
-    |--------------------------------------------------------------------------
-    |
-    | Menghitung pasangan:
-    |
-    | app_open -> app_close
-    |
-    | berdasarkan anonymous_id.
-    |
-    */
+        $activeUsers = $this->getActiveUsersCount(15);
 
-    $activitySessions =
-        (clone $query)
+        $activitySessions = (clone $query)
             ->whereIn('event', [
                 'app_open',
                 'app_close',
@@ -235,76 +199,34 @@ class ActivityLogController extends Controller
             ->orderBy('created_at')
             ->get();
 
-    $totalDurationSeconds = 0;
+        $totalDurationSeconds = 0;
+        $openSessions = [];
 
-    $openSessions = [];
+        foreach ($activitySessions as $activity) {
+            $anonymousId = $activity->anonymous_id;
 
-    foreach ($activitySessions as $activity) {
-
-        $anonymousId =
-            $activity->anonymous_id;
-
-        /*
-         * Ketika app_open ditemukan,
-         * simpan waktunya.
-         */
-        if ($activity->event === 'app_open') {
-
-            $openSessions[$anonymousId] =
-                $activity->created_at;
-
-            continue;
-        }
-
-        /*
-         * Ketika app_close ditemukan,
-         * cari app_open sebelumnya
-         * dari anonymous_id yang sama.
-         */
-        if (
-            $activity->event === 'app_close' &&
-            isset($openSessions[$anonymousId])
-        ) {
-
-            $openTime =
-                $openSessions[$anonymousId];
-
-            $closeTime =
-                $activity->created_at;
-
-            $duration =
-                $openTime->diffInSeconds(
-                    $closeTime
-                );
-
-            /*
-             * Hindari durasi negatif
-             * jika data timestamp bermasalah.
-             */
-            if ($duration > 0) {
-
-                $totalDurationSeconds +=
-                    $duration;
+            if ($activity->event === 'app_open') {
+                $openSessions[$anonymousId] = $activity->created_at;
+                continue;
             }
 
-            /*
-             * Session sudah selesai,
-             * hapus app_open yang sudah dipasangkan.
-             */
-            unset(
-                $openSessions[$anonymousId]
-            );
+            if (
+                $activity->event === 'app_close' &&
+                isset($openSessions[$anonymousId])
+            ) {
+                $openTime = $openSessions[$anonymousId];
+                $closeTime = $activity->created_at;
+                $duration = $openTime->diffInSeconds($closeTime);
+
+                if ($duration > 0) {
+                    $totalDurationSeconds += $duration;
+                }
+
+                unset($openSessions[$anonymousId]);
+            }
         }
-    }
 
-    /*
-    |--------------------------------------------------------------------------
-    | STATISTIK EVENT
-    |--------------------------------------------------------------------------
-    */
-
-    $eventStatistics =
-        (clone $query)
+        $eventStatistics = (clone $query)
             ->select(
                 'event',
                 DB::raw('COUNT(*) as total')
@@ -313,14 +235,7 @@ class ActivityLogController extends Controller
             ->orderByDesc('total')
             ->get();
 
-    /*
-    |--------------------------------------------------------------------------
-    | STATISTIK SCREEN
-    |--------------------------------------------------------------------------
-    */
-
-    $screenStatistics =
-        (clone $query)
+        $screenStatistics = (clone $query)
             ->whereNotNull('screen')
             ->select(
                 'screen',
@@ -330,82 +245,42 @@ class ActivityLogController extends Controller
             ->orderByDesc('total')
             ->get();
 
-    /*
-    |--------------------------------------------------------------------------
-    | STATISTIK DEVICE
-    |--------------------------------------------------------------------------
-    */
-
-    $deviceStatistics =
-        (clone $query)
+        $deviceStatistics = (clone $query)
             ->whereNotNull('device_model')
             ->select(
                 'device_model',
-                DB::raw(
-                    'COUNT(DISTINCT anonymous_id) as total_users'
-                )
+                DB::raw('COUNT(DISTINCT anonymous_id) as total_users')
             )
             ->groupBy('device_model')
             ->orderByDesc('total_users')
             ->get();
 
-    /*
-    |--------------------------------------------------------------------------
-    | STATISTIK ANDROID
-    |--------------------------------------------------------------------------
-    */
-
-    $androidStatistics =
-        (clone $query)
+        $androidStatistics = (clone $query)
             ->whereNotNull('android_version')
             ->select(
                 'android_version',
-                DB::raw(
-                    'COUNT(DISTINCT anonymous_id) as total_users'
-                )
+                DB::raw('COUNT(DISTINCT anonymous_id) as total_users')
             )
             ->groupBy('android_version')
             ->orderByDesc('total_users')
             ->get();
 
-    /*
-    |--------------------------------------------------------------------------
-    | RESPONSE
-    |--------------------------------------------------------------------------
-    */
-
-    return response()->json([
-        'success' => true,
-
-        'period' => [
-            'start_date' => $startDate,
-            'end_date' => $endDate,
-        ],
-
-        'summary' => [
-            'users_accessing' => $uniqueUsers,
-            'total_access' => $totalAccess,
-
-            /*
-             * Durasi dalam detik.
-             * Android akan mengubahnya menjadi
-             * menit/jam untuk ditampilkan.
-             */
-            'total_duration_seconds' =>
-                $totalDurationSeconds,
-        ],
-
-        'events' =>
-            $eventStatistics,
-
-        'screens' =>
-            $screenStatistics,
-
-        'devices' =>
-            $deviceStatistics,
-
-        'android_versions' =>
-            $androidStatistics,
-    ]);
-}
+        return response()->json([
+            'success' => true,
+            'period' => [
+                'start_date' => $startDate,
+                'end_date' => $endDate,
+            ],
+            'summary' => [
+                'active_users' => $activeUsers,
+                'users_accessing' => $uniqueUsers,
+                'total_access' => $totalAccess,
+                'total_duration_seconds' => $totalDurationSeconds,
+            ],
+            'events' => $eventStatistics,
+            'screens' => $screenStatistics,
+            'devices' => $deviceStatistics,
+            'android_versions' => $androidStatistics,
+        ]);
+    }
 }
