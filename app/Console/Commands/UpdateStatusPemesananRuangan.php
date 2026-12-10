@@ -4,6 +4,7 @@ namespace App\Console\Commands;
 
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 
 class UpdateStatusPemesananRuangan extends Command
 {
@@ -14,9 +15,10 @@ class UpdateStatusPemesananRuangan extends Command
     public function handle(): int
     {
         $sekarang = now();
+        $dbName = DB::connection()->getDatabaseName();
 
         // dipesan -> digunakan
-        DB::table('tb_pemesanan_ruangan')
+        $jumlahDigunakan = DB::table('tb_pemesanan_ruangan')
             ->where('status', 'dipesan')
             ->whereDate('tanggal', $sekarang->toDateString())
             ->where('waktu_mulai', '<=', $sekarang->format('H:i:s'))
@@ -27,7 +29,7 @@ class UpdateStatusPemesananRuangan extends Command
             ]);
 
         // dipesan/digunakan -> selesai
-        DB::table('tb_pemesanan_ruangan')
+        $jumlahSelesai = DB::table('tb_pemesanan_ruangan')
             ->whereIn('status', ['dipesan', 'digunakan'])
             ->where(function ($query) use ($sekarang) {
                 $query->whereDate('tanggal', '<', $sekarang->toDateString())
@@ -40,6 +42,13 @@ class UpdateStatusPemesananRuangan extends Command
                 'status' => 'selesai',
                 'updated_at' => $sekarang,
             ]);
+
+        Log::info('Scheduler ruangan:update-status dijalankan', [
+            'db' => $dbName,
+            'now' => $sekarang->toDateTimeString(),
+            'digunakan_updated' => $jumlahDigunakan,
+            'selesai_updated' => $jumlahSelesai,
+        ]);
 
         $this->info('Status pemesanan ruangan berhasil diperbarui.');
 
