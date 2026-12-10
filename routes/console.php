@@ -7,8 +7,16 @@ use Illuminate\Support\Facades\Schedule;
 Artisan::command('inspire', function () {
     $this->comment(Inspiring::quote());
 })->purpose('Display an inspiring quote');
-Schedule::command('ruangan:update-status')
+
+Schedule::call(function () {
+    Artisan::call('ruangan:update-status');
+})
+    ->name('ruangan:update-status')
     ->everyMinute();
-Schedule::command('penugasan:kirim-reminder')
+
+Schedule::call(function () {
+    Artisan::call('penugasan:kirim-reminder');
+})
+    ->name('penugasan:kirim-reminder')
     ->everyMinute()
     ->withoutOverlapping();
