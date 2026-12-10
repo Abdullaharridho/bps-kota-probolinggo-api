@@ -16,9 +16,8 @@ return [
    'google_drive' => [
     'client_id' => env('GOOGLE_DRIVE_CLIENT_ID'),
     'client_secret' => env('GOOGLE_DRIVE_CLIENT_SECRET'),
-    'folder_id' => env('GOOGLE_DRIVE_FOLDER_ID'),
     'refresh_token' => env('GOOGLE_DRIVE_REFRESH_TOKEN'),
-    'redirect_uri' => env('GOOGLE_DRIVE_REDIRECT_URI'),
+    'folder_id' => env('GOOGLE_DRIVE_FOLDER_ID'),
 ],
     
     'fonnte' => [

@@ -6,7 +6,6 @@ use Google\Client;
 use Google\Service\Drive;
 use Google\Service\Drive\DriveFile;
 use Illuminate\Http\UploadedFile;
-use Illuminate\Support\Facades\Cache;
 use RuntimeException;
 
 class GoogleDriveService
@@ -27,61 +26,23 @@ class GoogleDriveService
 
         $client->setAccessType('offline');
 
-        // Kunci cache Access Token.
-        $cacheKey = 'google_drive_access_token';
+        $refreshToken = config('services.google_drive.refresh_token');
 
-        // Ambil Access Token dari cache.
-        $cachedToken = Cache::get($cacheKey);
-
-        if ($cachedToken) {
-            $client->setAccessToken($cachedToken);
+        if (empty($refreshToken)) {
+            throw new RuntimeException('Google Drive Refresh Token belum dikonfigurasi.');
         }
 
-        // Periksa apakah Access Token belum tersedia atau sudah kedaluwarsa.
-        if (!$cachedToken || $client->isAccessTokenExpired()) {
+        // Minta Access Token baru menggunakan Refresh Token.
+        $token = $client->fetchAccessTokenWithRefreshToken($refreshToken);
 
-            $refreshToken = config('services.google_drive.refresh_token');
-
-            if (empty($refreshToken)) {
-                throw new RuntimeException(
-                    'Google Drive Refresh Token belum dikonfigurasi.'
-                );
-            }
-
-            // Minta Access Token baru menggunakan Refresh Token.
-            $token = $client->fetchAccessTokenWithRefreshToken(
-                $refreshToken
-            );
-
-            if (isset($token['error'])) {
-                Cache::forget($cacheKey);
-
-                throw new RuntimeException(
-                    'Gagal autentikasi Google Drive: ' .
-                    ($token['error_description'] ?? $token['error'])
-                );
-            }
-
-            if (empty($token['access_token'])) {
-                throw new RuntimeException(
-                    'Google tidak mengembalikan Access Token.'
-                );
-            }
-
-            $client->setAccessToken($token);
-
-            // Simpan Access Token beserta informasi kedaluwarsanya.
-            $accessToken = $client->getAccessToken();
-
-            $expiresIn = (int) ($accessToken['expires_in'] ?? 3600);
-
-            // Perbarui 5 menit sebelum kedaluwarsa.
-            Cache::put(
-                $cacheKey,
-                $accessToken,
-                now()->addSeconds(max(60, $expiresIn - 300))
+        if (isset($token['error'])) {
+            throw new RuntimeException(
+                'Gagal autentikasi Google Drive: ' .
+                ($token['error_description'] ?? $token['error'])
             );
         }
+
+        $client->setAccessToken($token);
 
         $this->drive = new Drive($client);
     }
@@ -109,9 +70,7 @@ class GoogleDriveService
         );
 
         if (empty($result->id)) {
-            throw new RuntimeException(
-                'Google Drive tidak mengembalikan File ID.'
-            );
+            throw new RuntimeException('Google Drive tidak mengembalikan File ID.');
         }
 
         return $result->id;
@@ -120,9 +79,7 @@ class GoogleDriveService
     public function download(string $fileId)
     {
         if (empty($fileId)) {
-            throw new RuntimeException(
-                'Google Drive File ID tidak boleh kosong.'
-            );
+            throw new RuntimeException('Google Drive File ID tidak boleh kosong.');
         }
 
         return $this->drive->files->get(
