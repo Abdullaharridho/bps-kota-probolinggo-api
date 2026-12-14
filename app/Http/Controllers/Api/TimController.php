@@ -40,6 +40,10 @@ class TimController extends Controller
             $query->where('tb_tim.status', $request->status);
         }
 
+        if ($request->filled('tahun')) {
+            $query->where('tb_tim.tahun', (string) $request->tahun);
+        }
+
         $daftarTim = $query->get();
 
         if ($request->user() && $request->user()->role === 'pimpinan') {
@@ -118,8 +122,7 @@ class TimController extends Controller
      * Membuat tim baru.
      *
      * Hanya pegawai yang boleh menjadi ketua.
-     * Jika pegawai masih menjadi anggota tim,
-     * keanggotaannya otomatis dihapus.
+     * Keanggotaannya sebagai anggota di tim lain tetap dipertahankan.
      */
     public function store(Request $request)
     {
@@ -128,6 +131,11 @@ class TimController extends Controller
                 'required',
                 'string',
                 'max:255'
+            ],
+
+            'tahun' => [
+                'nullable',
+                'digits:4'
             ],
 
             'ketua_id' => [
@@ -147,6 +155,7 @@ class TimController extends Controller
                 Rule::in(['aktif', 'nonaktif'])
             ],
         ], [
+            'tahun.digits' => 'Tahun harus terdiri dari 4 digit angka.',
             'ketua_id.exists' => 'Ketua tim hanya boleh dipilih dari pengguna dengan role pegawai.'
         ]);
 
@@ -182,15 +191,10 @@ class TimController extends Controller
                 ]);
             }
 
-            // Jika masih menjadi anggota tim,
-            // keluarkan dari seluruh tim terlebih dahulu.
-            DB::table('tb_anggota_tim')
-                ->where('pegawai_id', $calonKetua->id)
-                ->delete();
-
             // Buat tim dengan menyimpan role sebelumnya.
             $id = DB::table('tb_tim')->insertGetId([
                 'nama_tim' => $validated['nama_tim'],
+                'tahun' => (string) ($validated['tahun'] ?? $waktu->year),
                 'ketua_id' => $calonKetua->id,
                 'role_ketua_sebelumnya' => $calonKetua->role,
                 'keterangan' => $validated['keterangan'] ?? null,
@@ -230,12 +234,13 @@ class TimController extends Controller
      * Mengubah data tim.
      *
      * Jika ketua tidak berubah:
-     * - Perubahan nama, keterangan, dan status tetap diperbolehkan.
+     * - Perubahan nama, tahun, keterangan, dan status tetap diperbolehkan.
      *
      * Jika ketua diganti:
      * 1. Ketua baru harus ber-role pegawai.
      * 2. Ketua lama dikembalikan ke role sebelumnya.
-     * 3. Keanggotaan ketua baru di tim lain dihapus.
+     * 3. Jika ketua baru sebelumnya anggota di tim ini, keanggotaannya di tim ini dihapus
+     *    (keanggotaan di tim lain tetap dipertahankan).
      * 4. Role ketua baru diubah menjadi ketua_tim.
      */
     public function update(Request $request, $id)
@@ -246,6 +251,12 @@ class TimController extends Controller
                 'required',
                 'string',
                 'max:255'
+            ],
+
+            'tahun' => [
+                'sometimes',
+                'required',
+                'digits:4'
             ],
 
             // Validasi hanya memastikan ID pengguna tersedia.
@@ -270,6 +281,7 @@ class TimController extends Controller
                 Rule::in(['aktif', 'nonaktif'])
             ],
         ], [
+            'tahun.digits' => 'Tahun harus terdiri dari 4 digit angka.',
             'ketua_id.exists' => 'Pengguna yang dipilih sebagai ketua tim tidak ditemukan.'
         ]);
 
@@ -278,6 +290,10 @@ class TimController extends Controller
                 'success' => false,
                 'message' => 'Tidak ada data yang diperbarui.'
             ], 422);
+        }
+
+        if (isset($validated['tahun'])) {
+            $validated['tahun'] = (string) $validated['tahun'];
         }
 
         DB::transaction(function () use ($validated, $id) {
@@ -347,9 +363,10 @@ class TimController extends Controller
                         ]);
                 }
 
-                // Keluarkan calon ketua dari seluruh tim
-                // jika sebelumnya menjadi anggota.
+                // Hapus status anggota hanya pada tim ini agar tidak rangkap
+                // sebagai ketua sekaligus anggota di tim yang sama.
                 DB::table('tb_anggota_tim')
+                    ->where('tim_id', $id)
                     ->where('pegawai_id', $calonKetua->id)
                     ->delete();
 
@@ -442,9 +459,9 @@ class TimController extends Controller
     /**
      * Menambahkan anggota ke dalam tim.
      *
-     * Hanya pegawai yang boleh menjadi anggota.
-     * Pegawai tidak boleh menjadi anggota lebih dari satu tim
-     * atau menjadi ketua tim.
+     * Pegawai maupun ketua tim lain boleh menjadi anggota,
+     * selama bukan ketua di tim yang sama dan belum menjadi
+     * anggota di tim lain.
      */
     public function tambahAnggota(Request $request, $id)
     {
@@ -453,10 +470,10 @@ class TimController extends Controller
                 'required',
                 'integer',
                 Rule::exists('users', 'id')
-                    ->where('role', 'pegawai')
+                    ->whereIn('role', ['pegawai', 'ketua_tim'])
             ],
         ], [
-            'pegawai_id.exists' => 'Anggota tim hanya boleh dipilih dari pengguna dengan role pegawai.'
+            'pegawai_id.exists' => 'Anggota tim hanya boleh dipilih dari pengguna dengan role pegawai atau ketua tim.'
         ]);
 
         DB::transaction(function () use ($validated, $id) {
@@ -466,10 +483,10 @@ class TimController extends Controller
                 ->lockForUpdate()
                 ->first();
 
-            if (!$pegawai || $pegawai->role !== 'pegawai') {
+            if (!$pegawai || !in_array($pegawai->role, ['pegawai', 'ketua_tim'], true)) {
                 throw ValidationException::withMessages([
                     'pegawai_id' => [
-                        'Anggota tim hanya boleh berasal dari pegawai.'
+                        'Anggota tim hanya boleh berasal dari pegawai atau ketua tim.'
                     ]
                 ]);
             }
@@ -485,29 +502,27 @@ class TimController extends Controller
                 ]);
             }
 
-            // Ketua tidak boleh menjadi anggota.
-            $sebagaiKetua = DB::table('tb_tim')
-                ->where('ketua_id', $pegawai->id)
-                ->exists();
-
-            if ($sebagaiKetua) {
+            // Tidak boleh menjadi anggota di tim yang ia pimpin sendiri.
+            if ((int) $tim->ketua_id === (int) $pegawai->id) {
                 throw ValidationException::withMessages([
                     'pegawai_id' => [
-                        'Pegawai tersebut sudah menjadi ketua tim.'
+                        'Pengguna tersebut sudah menjadi ketua di tim ini.'
                     ]
                 ]);
             }
 
-            // Satu pegawai hanya boleh menjadi anggota satu tim.
-            $sebagaiAnggota = DB::table('tb_anggota_tim')
+            // Satu pengguna hanya boleh menjadi anggota di satu tim.
+            $keanggotaan = DB::table('tb_anggota_tim')
                 ->where('pegawai_id', $pegawai->id)
-                ->exists();
+                ->first();
 
-            if ($sebagaiAnggota) {
+            if ($keanggotaan) {
+                $pesan = (int) $keanggotaan->tim_id === (int) $id
+                    ? 'Pengguna tersebut sudah menjadi anggota di tim ini.'
+                    : 'Pengguna tersebut sudah tergabung sebagai anggota di tim lain.';
+
                 throw ValidationException::withMessages([
-                    'pegawai_id' => [
-                        'Pegawai tersebut sudah tergabung dalam tim lain.'
-                    ]
+                    'pegawai_id' => [$pesan]
                 ]);
             }
 
@@ -560,30 +575,35 @@ class TimController extends Controller
     }
 
     /**
-     * Mengambil pegawai yang tersedia untuk menjadi anggota.
+     * Mengambil pengguna yang tersedia untuk menjadi anggota.
      *
-     * Pegawai yang sudah menjadi ketua atau anggota
-     * tidak akan ditampilkan.
+     * Pegawai dan ketua tim lain ditampilkan selama belum menjadi anggota.
+     * Jika query tim_id dikirim, ketua dari tim tersebut dikecualikan.
      */
-    public function pegawaiTersedia()
+    public function pegawaiTersedia(Request $request)
     {
-        $pegawai = DB::table('users')
+        $query = DB::table('users')
             ->select(
                 'users.id',
                 'users.name',
                 'users.role'
             )
-            ->where('users.role', 'pegawai')
-            ->whereNotIn('users.id', function ($query) {
-                $query->select('pegawai_id')
+            ->whereIn('users.role', ['pegawai', 'ketua_tim'])
+            ->whereNotIn('users.id', function ($subQuery) {
+                $subQuery->select('pegawai_id')
                     ->from('tb_anggota_tim');
-            })
-            ->whereNotIn('users.id', function ($query) {
-                $query->select('ketua_id')
-                    ->from('tb_tim');
-            })
-            ->orderBy('users.name')
-            ->get();
+            });
+
+        if ($request->filled('tim_id')) {
+            $timId = (int) $request->input('tim_id');
+            $query->whereNotIn('users.id', function ($subQuery) use ($timId) {
+                $subQuery->select('ketua_id')
+                    ->from('tb_tim')
+                    ->where('id', $timId);
+            });
+        }
+
+        $pegawai = $query->orderBy('users.name')->get();
 
         return response()->json([
             'success' => true,
