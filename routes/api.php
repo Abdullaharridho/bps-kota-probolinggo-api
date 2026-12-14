@@ -32,10 +32,6 @@ Route::get('/activity-statistics', [ActivityLogController::class, 'statistics'])
 Route::post('/fonnte/send', [TimController::class, 'send']);
 
 
-// ======================================================
-// MASTER WILAYAH
-// GET PUBLIK, CRUD KHUSUS SUPER ADMIN
-// ======================================================
 
 Route::prefix('master-wilayah')->name('master-wilayah.')->group(function () {
 
@@ -195,7 +191,7 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::get('/laporan-kegiatan/dokumen/{id}/preview', [LaporanKegiatanController::class, 'previewDokumen'])->whereNumber('id');
 });
 
-    Route::middleware('role:pegawai')->group(function () {
+    Route::middleware('role:pegawai,ketua_tim')->group(function () {
         Route::post('/laporan', [LaporanKegiatanController::class, 'store']);
         Route::put('/laporan/{id}', [LaporanKegiatanController::class, 'update'])->whereNumber('id');
         Route::post('/laporan/{id}', [LaporanKegiatanController::class, 'update'])->whereNumber('id');
