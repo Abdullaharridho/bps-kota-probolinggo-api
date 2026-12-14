@@ -33,13 +33,13 @@ class PenugasanController extends Controller
         return $default;
     }
 
-   private function getTranslokColumnMap(): array
+    private function getTranslokColumnMap(): array
     {
         $ktCols = Schema::hasTable('tb_kegiatan_translok')
             ? Schema::getColumnListing('tb_kegiatan_translok')
             : [];
 
-        $namaCol =$this->resolveColumn('tb_kegiatan_translok', [
+        $namaCol = $this->resolveColumn('tb_kegiatan_translok', [
             'ur_giat',
             'nama_kegiatan',
             'nama_translok',
@@ -54,9 +54,9 @@ class PenugasanController extends Controller
 
         if ($namaCol === null && !empty($ktCols)) {
             $ignored = ['id', 'tahun', 'tim_id', 'kegiatan_id', 'created_by', 'updated_by', 'status', 'is_active', 'created_at', 'updated_at', 'deleted_at'];
-            foreach ($ktCols as$col) {
+            foreach ($ktCols as $col) {
                 if (!in_array($col, $ignored, true) && !str_ends_with($col, '_id') && !str_starts_with($col, 'tanggal_')) {
-                    $namaCol =$col;
+                    $namaCol = $col;
                     break;
                 }
             }
@@ -215,6 +215,25 @@ class PenugasanController extends Controller
     }
 
     /**
+     * Memeriksa apakah pengguna merupakan anggota tim atau ketua tim tersebut.
+     */
+    private function isPesertaTimSah($tim, $userId): bool
+    {
+        if (!$tim) {
+            return false;
+        }
+
+        if ((int) $tim->ketua_id === (int) $userId) {
+            return true;
+        }
+
+        return DB::table('tb_anggota_tim')
+            ->where('tim_id', $tim->id)
+            ->where('pegawai_id', $userId)
+            ->exists();
+    }
+
+    /**
      * ======================================================
      * DAFTAR PENUGASAN (REGULER + TRANSLOK)
      * ======================================================
@@ -282,7 +301,10 @@ class PenugasanController extends Controller
                     );
 
                 if ($role === 'ketua_tim') {
-                    $queryReguler->where('t.ketua_id', $user->id);
+                    $queryReguler->where(function ($q) use ($user) {
+                        $q->where('t.ketua_id', $user->id)
+                            ->orWhere('p.ditugaskan_kepada', $user->id);
+                    });
                 } elseif ($role === 'pegawai') {
                     $queryReguler->where('p.ditugaskan_kepada', $user->id);
                 }
@@ -318,8 +340,13 @@ class PenugasanController extends Controller
 
                 [$queryTranslok, $namaExpr, $lokasiExpr, $hasTim] = $this->buildTranslokBaseQuery($cols);
 
-                if ($role === 'ketua_tim' && $hasTim) {
-                    $queryTranslok->where('t.ketua_id', $user->id);
+                if ($role === 'ketua_tim') {
+                    $queryTranslok->where(function ($q) use ($user, $hasTim) {
+                        $q->where('ta.pegawai_id', $user->id);
+                        if ($hasTim) {
+                            $q->orWhere('t.ketua_id', $user->id);
+                        }
+                    });
                 } elseif ($role === 'pegawai') {
                     $queryTranslok->where('ta.pegawai_id', $user->id);
                 }
@@ -378,7 +405,7 @@ class PenugasanController extends Controller
 
     /**
      * ======================================================
-     * DAFTAR PEGAWAI YANG TERSEDIA
+     * DAFTAR PEGAWAI YANG TERSEDIA (ANGGOTA + KETUA TIM)
      * ======================================================
      */
     public function pegawaiTersedia(Request $request)
@@ -439,10 +466,17 @@ class PenugasanController extends Controller
                 ], 403);
             }
 
-            $anggotaTim = DB::table('tb_anggota_tim as a')
-                ->join('users as u', 'u.id', '=', 'a.pegawai_id')
-                ->where('a.tim_id', $kegiatan->tim_id)
+            $kandidatTim = DB::table('users as u')
                 ->where('u.status', 'aktif')
+                ->where(function ($q) use ($kegiatan, $tim) {
+                    $q->where('u.id', $tim->ketua_id)
+                        ->orWhereExists(function ($sub) use ($kegiatan) {
+                            $sub->select(DB::raw(1))
+                                ->from('tb_anggota_tim as a')
+                                ->whereColumn('a.pegawai_id', 'u.id')
+                                ->where('a.tim_id', $kegiatan->tim_id);
+                        });
+                })
                 ->select(
                     'u.id',
                     'u.name'
@@ -450,7 +484,7 @@ class PenugasanController extends Controller
                 ->orderBy('u.name')
                 ->get();
 
-            $pegawaiTersedia = $anggotaTim->filter(function ($pegawai) use ($kegiatan) {
+            $pegawaiTersedia = $kandidatTim->filter(function ($pegawai) use ($kegiatan) {
                 if ($this->pegawaiSudahDitugaskanUntukKegiatan(
                     $pegawai->id,
                     $kegiatan->id
@@ -602,12 +636,7 @@ class PenugasanController extends Controller
                     throw new \RuntimeException('BUKAN_KETUA_TIM');
                 }
 
-                $anggota = DB::table('tb_anggota_tim')
-                    ->where('tim_id', $kegiatan->tim_id)
-                    ->where('pegawai_id', $validated['ditugaskan_kepada'])
-                    ->exists();
-
-                if (!$anggota) {
+                if (!$this->isPesertaTimSah($tim, $validated['ditugaskan_kepada'])) {
                     throw new \RuntimeException('BUKAN_ANGGOTA_TIM');
                 }
 
@@ -688,7 +717,7 @@ class PenugasanController extends Controller
                     403
                 ],
                 'BUKAN_ANGGOTA_TIM' => [
-                    'Pegawai yang dipilih bukan anggota tim kegiatan tersebut.',
+                    'Pengguna yang dipilih bukan anggota maupun ketua tim kegiatan tersebut.',
                     422
                 ],
                 'PEGAWAI_TIDAK_DITEMUKAN' => [
@@ -830,15 +859,15 @@ class PenugasanController extends Controller
                     ], 409);
                 }
 
-                $anggota = DB::table('tb_anggota_tim')
-                    ->where('tim_id', $penugasan->tim_id)
-                    ->where('pegawai_id', $validated['ditugaskan_kepada'])
-                    ->exists();
+                $timObj = (object) [
+                    'id' => $penugasan->tim_id,
+                    'ketua_id' => $penugasan->ketua_id,
+                ];
 
-                if (!$anggota) {
+                if (!$this->isPesertaTimSah($timObj, $validated['ditugaskan_kepada'])) {
                     return response()->json([
                         'success' => false,
-                        'message' => 'Pegawai yang dipilih bukan anggota tim kegiatan tersebut.'
+                        'message' => 'Pengguna yang dipilih bukan anggota maupun ketua tim kegiatan tersebut.'
                     ], 422);
                 }
 
@@ -1336,7 +1365,8 @@ class PenugasanController extends Controller
         }
 
         if ($role === 'ketua_tim') {
-            return (int) $penugasan->ketua_id === (int) $user->id;
+            return (int) ($penugasan->ketua_id ?? 0) === (int) $user->id
+                || (int) $penugasan->ditugaskan_kepada === (int) $user->id;
         }
 
         if ($role === 'pegawai') {
