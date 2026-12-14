@@ -136,10 +136,10 @@ class LaporanKegiatanController extends Controller
 
         $user = $request->user();
 
-        if ($user->role !== 'pegawai') {
+        if (!in_array($user->role, ['pegawai', 'ketua_tim'])) {
             return response()->json([
                 'success' => false,
-                'message' => 'Hanya pegawai yang dapat mengisi laporan kegiatan.'
+                'message' => 'Hanya pegawai atau ketua tim yang dapat mengisi laporan kegiatan.'
             ], 403);
         }
 
@@ -429,10 +429,10 @@ class LaporanKegiatanController extends Controller
 
         $user = $request->user();
 
-        if ($user->role !== 'pegawai') {
+        if (!in_array($user->role, ['pegawai', 'ketua_tim'])) {
             return response()->json([
                 'success' => false,
-                'message' => 'Hanya pegawai yang dapat mengedit laporan kegiatan.'
+                'message' => 'Hanya pegawai atau ketua tim yang dapat mengedit laporan kegiatan.'
             ], 403);
         }
 
@@ -626,10 +626,10 @@ class LaporanKegiatanController extends Controller
     {
         $user = $request->user();
 
-        if ($user->role !== 'pegawai') {
+        if (!in_array($user->role, ['pegawai', 'ketua_tim'])) {
             return response()->json([
                 'success' => false,
-                'message' => 'Hanya pegawai yang dapat menghapus laporan kegiatan.'
+                'message' => 'Hanya pegawai atau ketua tim yang dapat menghapus laporan kegiatan.'
             ], 403);
         }
 
@@ -1071,11 +1071,15 @@ class LaporanKegiatanController extends Controller
             });
 
         } elseif ($user->role === 'ketua_tim') {
-            $query->whereExists(function ($subquery) use ($user) {
-                $subquery->select(DB::raw(1))
-                    ->from('tb_tim as t')
-                    ->whereColumn('t.id', 'k.tim_id')
-                    ->where('t.ketua_id', $user->id);
+            $query->where(function ($q) use ($user) {
+                $q->where('p.ditugaskan_kepada', $user->id)
+                  ->orWhere('ta.pegawai_id', $user->id)
+                  ->orWhereExists(function ($subquery) use ($user) {
+                      $subquery->select(DB::raw(1))
+                          ->from('tb_tim as t')
+                          ->whereColumn('t.id', 'k.tim_id')
+                          ->where('t.ketua_id', $user->id);
+                  });
             });
 
         } elseif (!in_array($user->role, [
