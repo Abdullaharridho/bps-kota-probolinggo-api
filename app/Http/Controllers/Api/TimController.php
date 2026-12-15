@@ -191,8 +191,16 @@ class TimController extends Controller
                 ]);
             }
 
+            // Generate ID manual dari ID terakhir + 1.
+            $lastId = DB::table('tb_tim')
+                ->lockForUpdate()
+                ->max('id');
+
+            $id = ((int) $lastId) + 1;
+
             // Buat tim dengan menyimpan role sebelumnya.
-            $id = DB::table('tb_tim')->insertGetId([
+            DB::table('tb_tim')->insert([
+                'id' => $id,
                 'nama_tim' => $validated['nama_tim'],
                 'tahun' => (string) ($validated['tahun'] ?? $waktu->year),
                 'ketua_id' => $calonKetua->id,
