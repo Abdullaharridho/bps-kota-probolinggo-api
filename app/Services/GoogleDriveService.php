@@ -14,23 +14,35 @@ class GoogleDriveService
 
     public function __construct()
     {
-        $credentialsPath = config(
-            'services.google_drive.credentials_path',
-            storage_path('app/google-service-account.json')
-        );
-
-        if (!is_file($credentialsPath)) {
-            throw new RuntimeException(
-                "File JSON Service Account tidak ditemukan di: {$credentialsPath}"
-            );
-        }
-
         $client = new Client();
+
         $client->setApplicationName('Koproda');
-        $client->setAuthConfig($credentialsPath);
+        $client->setClientId(config('services.google_drive.client_id'));
+        $client->setClientSecret(config('services.google_drive.client_secret'));
+
         $client->setScopes([
             Drive::DRIVE_FILE,
         ]);
+
+        $client->setAccessType('offline');
+
+        $refreshToken = config('services.google_drive.refresh_token');
+
+        if (empty($refreshToken)) {
+            throw new RuntimeException('Google Drive Refresh Token belum dikonfigurasi.');
+        }
+
+        // Minta Access Token baru menggunakan Refresh Token.
+        $token = $client->fetchAccessTokenWithRefreshToken($refreshToken);
+
+        if (isset($token['error'])) {
+            throw new RuntimeException(
+                'Gagal autentikasi Google Drive: ' .
+                ($token['error_description'] ?? $token['error'])
+            );
+        }
+
+        $client->setAccessToken($token);
 
         $this->drive = new Drive($client);
     }
@@ -54,7 +66,6 @@ class GoogleDriveService
                 'mimeType' => $file->getMimeType(),
                 'uploadType' => 'multipart',
                 'fields' => 'id',
-                'supportsAllDrives' => true,
             ]
         );
 
@@ -73,10 +84,7 @@ class GoogleDriveService
 
         return $this->drive->files->get(
             $fileId,
-            [
-                'alt' => 'media',
-                'supportsAllDrives' => true,
-            ]
+            ['alt' => 'media']
         );
     }
 
@@ -86,8 +94,6 @@ class GoogleDriveService
             return;
         }
 
-        $this->drive->files->delete($fileId, [
-            'supportsAllDrives' => true,
-        ]);
+        $this->drive->files->delete($fileId);
     }
 }
