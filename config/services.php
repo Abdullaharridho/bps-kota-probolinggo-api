@@ -14,9 +14,7 @@ return [
     |
     */
    'google_drive' => [
-    'client_id' => env('GOOGLE_DRIVE_CLIENT_ID'),
-    'client_secret' => env('GOOGLE_DRIVE_CLIENT_SECRET'),
-    'refresh_token' => env('GOOGLE_DRIVE_REFRESH_TOKEN'),
+    'credentials_path' => env('GOOGLE_DRIVE_CREDENTIALS_PATH', storage_path('app/google-service-account.json')),
     'folder_id' => env('GOOGLE_DRIVE_FOLDER_ID'),
 ],
     

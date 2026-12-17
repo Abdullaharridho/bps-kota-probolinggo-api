@@ -5,8 +5,8 @@ namespace App\Http\Controllers\Api;
 use App\Http\Controllers\Controller;
 use App\Models\User;
 use Illuminate\Http\Request;
-use Illuminate\Validation\Rule;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\Rule;
 
 class SuperAdminController extends Controller
 {
@@ -83,7 +83,7 @@ class SuperAdminController extends Controller
     }
 
     /**
-     * Membuat user baru.
+     * Membuat user baru dengan ID manual dari ID terakhir + 1.
      */
     public function store(Request $request)
     {
@@ -166,8 +166,20 @@ class SuperAdminController extends Controller
             ],
         ]);
 
-        // Password otomatis di-hash oleh casts pada model User.
-        $user = User::create($validated);
+        $user = DB::transaction(function () use ($validated) {
+            $lastId = DB::table('users')
+                ->lockForUpdate()
+                ->max('id');
+
+            $nextId = ((int) $lastId) + 1;
+
+            // Password otomatis di-hash oleh casts pada model User.
+            $user = new User($validated);
+            $user->id = $nextId;
+            $user->save();
+
+            return $user->fresh();
+        });
 
         // Ambil nama jabatan tanpa membuat model baru.
         $namaJabatan = DB::table('jabatan')
@@ -353,18 +365,19 @@ class SuperAdminController extends Controller
             'message' => 'User berhasil dihapus.',
         ]);
     }
-    public function getJabatan()
-{
-    $jabatan = DB::table('jabatan')
-        ->where('status', 'aktif')
-        ->orderBy('nama_jabatan', 'asc')
-        ->select('id', 'nama_jabatan')
-        ->get();
 
-    return response()->json([
-        'success' => true,
-        'message' => 'Data jabatan berhasil diambil.',
-        'data' => $jabatan
-    ], 200);
-}
+    public function getJabatan()
+    {
+        $jabatan = DB::table('jabatan')
+            ->where('status', 'aktif')
+            ->orderBy('nama_jabatan', 'asc')
+            ->select('id', 'nama_jabatan')
+            ->get();
+
+        return response()->json([
+            'success' => true,
+            'message' => 'Data jabatan berhasil diambil.',
+            'data' => $jabatan,
+        ], 200);
+    }
 }
