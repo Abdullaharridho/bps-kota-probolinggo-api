@@ -37,10 +37,10 @@ Route::prefix('public-rating')->middleware('throttle:30,1')->group(function () {
 });
 
 // Endpoint rekap khusus internal (butuh login Sanctum)
-Route::middleware('auth:sanctum')
-    ->get('/public-rating/summary', [PublicRatingController::class, 'summary']);
-
-
+Route::middleware('auth:sanctum')->group(function () {
+    Route::get('/public-rating', [PublicRatingController::class, 'index']);
+    Route::get('/public-rating/summary', [PublicRatingController::class, 'summary']);
+});
 
 Route::prefix('master-wilayah')->name('master-wilayah.')->group(function () {
 

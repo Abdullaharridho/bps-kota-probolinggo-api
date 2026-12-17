@@ -8,6 +8,32 @@ use Illuminate\Support\Facades\DB;
 
 class PublicRatingController extends Controller
 {
+    public function index(Request $request)
+    {
+        $perPage = (int) $request->query('per_page', 20);
+        $rating = $request->query('rating');
+
+        $query = DB::table('public_ratings')
+            ->orderByDesc('created_at');
+
+        if (!empty($rating)) {
+            $query->where('rating', (int) $rating);
+        }
+
+        $data = $query->paginate($perPage);
+
+        return response()->json([
+            'success' => true,
+            'message' => 'Daftar rating publik berhasil diambil.',
+            'data' => $data->items(),
+            'meta' => [
+                'current_page' => $data->currentPage(),
+                'last_page' => $data->lastPage(),
+                'per_page' => $data->perPage(),
+                'total' => $data->total(),
+            ],
+        ]);
+    }
     /**
      * Cek apakah perangkat (anonymous_id) harus diminta rating.
      * GET /api/public-rating/check?anonymous_id=xxx
@@ -42,7 +68,7 @@ class PublicRatingController extends Controller
         // 2. Hitung kunjungan dari tabel activity_logs (kelipatan 5)
         $jumlahKunjungan = DB::table('activity_logs')
             ->where('anonymous_id', $anonymousId)
-            ->where('event', 'open_app') // sesuaikan dengan nama event buka aplikasi Anda
+            ->where('event', 'app_open') // sesuaikan dengan nama event buka aplikasi Anda
             ->count();
 
         $shouldShow = $jumlahKunjungan > 0 && ($jumlahKunjungan % 5 === 0);
