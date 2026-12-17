@@ -10,6 +10,7 @@ use App\Http\Controllers\Api\LaporanKegiatanController;
 use App\Http\Controllers\Api\MasterWilayahController;
 use App\Http\Controllers\Api\PemesananRuanganController;
 use App\Http\Controllers\Api\PenugasanController;
+use App\Http\Controllers\Api\PublicRatingController;
 use App\Http\Controllers\Api\RekomendasiPenugasanController;
 use App\Http\Controllers\Api\RuanganController;
 use App\Http\Controllers\Api\SuperAdminController;
@@ -30,6 +31,14 @@ Route::post('/activity-log', [ActivityLogController::class, 'store']);
 Route::get('/activity-statistics', [ActivityLogController::class, 'statistics']);
 
 Route::post('/fonnte/send', [TimController::class, 'send']);
+Route::prefix('public-rating')->middleware('throttle:30,1')->group(function () {
+    Route::get('/check', [PublicRatingController::class, 'check']);
+    Route::post('/', [PublicRatingController::class, 'store']);
+});
+
+// Endpoint rekap khusus internal (butuh login Sanctum)
+Route::middleware('auth:sanctum')
+    ->get('/public-rating/summary', [PublicRatingController::class, 'summary']);
 
 
 
