@@ -42,6 +42,26 @@ class KegiatanController extends Controller
         return $default;
     }
 
+    /**
+     * ======================================================
+     * HELPER CARI ID_IKI OTOMATIS DARI ID_RK_KETUA
+     * tb_iki -> tb_proyek -> tb_rk_ketua
+     * ======================================================
+     */
+    private function resolveIdIkiFromRkKetua($idRkKetua): ?int
+    {
+        if (empty($idRkKetua)) {
+            return null;
+        }
+
+        $idIki = DB::table('tb_iki')
+            ->join('tb_proyek', 'tb_iki.id_proyek', '=', 'tb_proyek.id_proyek')
+            ->where('tb_proyek.id_rk_ketua', $idRkKetua)
+            ->value('tb_iki.id');
+
+        return $idIki ? (int) $idIki : null;
+    }
+
     private function applyIkiChainJoins($query): array
     {
         $query->leftJoin('tb_iki', 'tb_kegiatan.id_iki', '=', 'tb_iki.id');
@@ -419,9 +439,15 @@ class KegiatanController extends Controller
             $validated = $validator->validated();
             $now = now();
 
-            $id = DB::table('tb_kegiatan')->insertGetId([
+            // Jika id_iki kosong tapi id_rk_ketua dikirim, cari id_iki otomatis dari relasi
+            $idIki = $validated['id_iki'] ?? null;
+            if (empty($idIki) && !empty($validated['id_rk_ketua'])) {
+                $idIki = $this->resolveIdIkiFromRkKetua($validated['id_rk_ketua']);
+            }
+
+            $insertData = [
                 'tim_id' => $validated['tim_id'],
-                'id_iki' => $validated['id_iki'] ?? null,
+                'id_iki' => $idIki,
                 'nama_kegiatan' => $validated['nama_kegiatan'],
                 'uraian_kegiatan' => $validated['uraian_kegiatan'] ?? null,
                 'lokasi' => $validated['lokasi'],
@@ -434,7 +460,13 @@ class KegiatanController extends Controller
                 'status' => 'baru',
                 'created_at' => $now,
                 'updated_at' => $now
-            ]);
+            ];
+
+            if (Schema::hasColumn('tb_kegiatan', 'tahun')) {
+                $insertData['tahun'] = (int) date('Y', strtotime($validated['tanggal_mulai']));
+            }
+
+            $id = DB::table('tb_kegiatan')->insertGetId($insertData);
 
             $kegiatanQuery = DB::table('tb_kegiatan');
             $chain = $this->applyIkiChainJoins($kegiatanQuery);
@@ -545,13 +577,21 @@ class KegiatanController extends Controller
                 'updated_at' => now()
             ];
 
+            if (Schema::hasColumn('tb_kegiatan', 'tahun')) {
+                $updateData['tahun'] = (int) date('Y', strtotime($validated['tanggal_mulai']));
+            }
+
             // Status dinas hanya diubah jika dikirim.
             if (array_key_exists('status_dinas', $validated)) {
                 $updateData['status_dinas'] = $validated['status_dinas'];
             }
 
-            // IKI hanya diubah jika dikirim.
-            if (array_key_exists('id_iki', $validated)) {
+            // IKI diubah jika id_iki dikirim, atau otomatis dicari dari id_rk_ketua jika dikirim.
+            if (array_key_exists('id_iki', $validated) && !empty($validated['id_iki'])) {
+                $updateData['id_iki'] = $validated['id_iki'];
+            } elseif (array_key_exists('id_rk_ketua', $validated)) {
+                $updateData['id_iki'] = $this->resolveIdIkiFromRkKetua($validated['id_rk_ketua']);
+            } elseif (array_key_exists('id_iki', $validated)) {
                 $updateData['id_iki'] = $validated['id_iki'];
             }
 
@@ -810,6 +850,12 @@ class KegiatanController extends Controller
                     'exists:tb_iki,id'
                 ],
 
+                'id_rk_ketua' => [
+                    'nullable',
+                    'integer',
+                    'exists:tb_rk_ketua,id_rk_ketua'
+                ],
+
                 'nama_kegiatan' => [
                     'required',
                     'string',
@@ -873,6 +919,9 @@ class KegiatanController extends Controller
 
                 'id_iki.integer' => 'IKI tidak valid.',
                 'id_iki.exists' => 'IKI yang dipilih tidak ditemukan.',
+
+                'id_rk_ketua.integer' => 'RK Ketua tidak valid.',
+                'id_rk_ketua.exists' => 'RK Ketua yang dipilih tidak ditemukan.',
 
                 'nama_kegiatan.required' => 'Nama kegiatan wajib diisi.',
                 'nama_kegiatan.string' => 'Nama kegiatan harus berupa teks.',
