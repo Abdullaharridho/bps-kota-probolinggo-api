@@ -33,6 +33,168 @@ class PenugasanController extends Controller
         return $default;
     }
 
+    /**
+     * ======================================================
+     * HELPER JOIN BERANTAI tb_iki -> tb_rk_anggota -> tb_proyek -> tb_rk_ketua
+     * untuk mendapatkan id_rk_ketua, id_iku, dan rk_ketua.
+     * ======================================================
+     */
+    private function applyIkiToRkKetuaJoins($query, string $ikiAlias = 'iki'): array
+    {
+        $hasRkAnggota = Schema::hasTable('tb_rk_anggota');
+        $hasProyek = Schema::hasTable('tb_proyek');
+        $hasRkKetua = Schema::hasTable('tb_rk_ketua');
+
+        $fkRkAnggota = $this->resolveColumn('tb_iki', ['id_rk_anggota', 'rk_anggota_id']);
+        $pkRkAnggota = $this->resolveColumn('tb_rk_anggota', ['id_rk_anggota', 'id'], 'id');
+
+        $fkProyek = $this->resolveColumn('tb_rk_anggota', ['id_proyek', 'proyek_id']);
+        $pkProyek = $this->resolveColumn('tb_proyek', ['id_proyek', 'id'], 'id');
+
+        $fkRkKetua = $this->resolveColumn('tb_proyek', ['id_rk_ketua', 'rk_ketua_id']);
+        $pkRkKetua = 'id_rk_ketua';
+
+        if ($hasRkAnggota && $fkRkAnggota) {
+            $query->leftJoin('tb_rk_anggota as rka', "{$ikiAlias}.{$fkRkAnggota}", '=', "rka.{$pkRkAnggota}");
+        }
+
+        if ($hasProyek && $hasRkAnggota && $fkRkAnggota && $fkProyek) {
+            $query->leftJoin('tb_proyek as pr', "rka.{$fkProyek}", '=', "pr.{$pkProyek}");
+        }
+
+        $joinedRkKetua = ($hasRkKetua && $hasProyek && $fkProyek && $fkRkKetua);
+        if ($joinedRkKetua) {
+            $query->leftJoin('tb_rk_ketua as rkk', "pr.{$fkRkKetua}", '=', "rkk.{$pkRkKetua}");
+        }
+
+        return [
+            'joined_rk_ketua' => $joinedRkKetua,
+            'selects' => [
+                $joinedRkKetua ? 'rkk.id_rk_ketua' : DB::raw('NULL as id_rk_ketua'),
+                $joinedRkKetua ? 'rkk.id_iku' : DB::raw('NULL as id_iku'),
+                $joinedRkKetua ? 'rkk.rk_ketua' : DB::raw('NULL as rk_ketua'),
+            ],
+        ];
+    }
+
+    /**
+     * ======================================================
+     * AMBIL ID IKU DARI RK KETUA (OPSIONAL FILTER USER ID)
+     * ======================================================
+     */
+    public function getIkuByRkKetua(Request $request)
+    {
+        try {
+            $validator = Validator::make($request->all(), [
+                'id_rk_ketua' => ['required', 'integer', 'exists:tb_rk_ketua,id_rk_ketua'],
+                'user_id' => ['nullable', 'integer', 'exists:users,id'],
+            ], [
+                'id_rk_ketua.required' => 'RK Ketua wajib dipilih.',
+                'id_rk_ketua.exists' => 'Data RK Ketua tidak ditemukan.',
+                'user_id.exists' => 'Data pegawai tidak ditemukan.',
+            ]);
+
+            if ($validator->fails()) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Parameter tidak valid.',
+                    'errors' => $validator->errors()
+                ], 422);
+            }
+
+            $rkKetua = DB::table('tb_rk_ketua')
+                ->where('id_rk_ketua', $request->id_rk_ketua)
+                ->select(
+                    'id_rk_ketua',
+                    'id_iku',
+                    'kd_rk_ketua',
+                    'rk_ketua',
+                    'tim_id',
+                    'ketua_id',
+                    'tahun'
+                )
+                ->first();
+
+            return response()->json([
+                'success' => true,
+                'message' => 'Data IKU dari RK Ketua berhasil diambil.',
+                'data' => $rkKetua
+            ], 200);
+        } catch (Throwable $e) {
+            report($e);
+
+            return response()->json([
+                'success' => false,
+                'message' => 'Terjadi kesalahan saat mengambil data IKU.'
+            ], 500);
+        }
+    }
+
+    /**
+     * ======================================================
+     * HELPER AMBIL DAFTAR ID PEGAWAI YANG TERELASI DENGAN IKI/RK
+     * ======================================================
+     */
+    private function getAllowedPegawaiIdsByIki($idIki): ?array
+    {
+        if (empty($idIki) || !Schema::hasTable('tb_iki')) {
+            return null;
+        }
+
+        $iki = DB::table('tb_iki')->where('id', $idIki)->first();
+        if (!$iki) {
+            return null;
+        }
+
+        // 1. Cek langsung apakah tb_iki punya kolom user/pegawai
+        $directUserCol = $this->resolveColumn('tb_iki', [
+            'user_id',
+            'pegawai_id',
+            'id_user',
+            'id_pegawai',
+        ]);
+
+        if ($directUserCol && !empty($iki->{$directUserCol})) {
+            return [(int) $iki->{$directUserCol}];
+        }
+
+        // 2. Cek apakah tb_iki terelasi ke tb_rk_anggota (misal via id_rk_anggota / rk_anggota_id)
+        if (Schema::hasTable('tb_rk_anggota')) {
+            $fkRkAnggota = $this->resolveColumn('tb_iki', [
+                'id_rk_anggota',
+                'rk_anggota_id',
+            ]);
+            $rkAnggotaUserCol = $this->resolveColumn('tb_rk_anggota', [
+                'user_id',
+                'pegawai_id',
+                'id_user',
+                'id_pegawai',
+            ]);
+            $rkAnggotaPkCol = $this->resolveColumn('tb_rk_anggota', [
+                'id',
+                'id_rk_anggota',
+            ], 'id');
+
+            if ($fkRkAnggota && $rkAnggotaUserCol && !empty($iki->{$fkRkAnggota})) {
+                $ids = DB::table('tb_rk_anggota')
+                    ->where($rkAnggotaPkCol, $iki->{$fkRkAnggota})
+                    ->whereNotNull($rkAnggotaUserCol)
+                    ->pluck($rkAnggotaUserCol)
+                    ->map(fn ($v) => (int) $v)
+                    ->unique()
+                    ->values()
+                    ->all();
+
+                if (!empty($ids)) {
+                    return $ids;
+                }
+            }
+        }
+
+        // Jika tidak ada relasi khusus, return null (fallback ke alur lama: seluruh anggota tim)
+        return null;
+    }
+
     private function getTranslokColumnMap(): array
     {
         $ktCols = Schema::hasTable('tb_kegiatan_translok')
@@ -144,6 +306,7 @@ class PenugasanController extends Controller
 
         if ($hasKtKegRef) {
             $query->leftJoin('tb_kegiatan as kref', 'kref.id', '=', "kt.{$cols['kt_kegiatan_id']}");
+            $query->leftJoin('tb_iki as iki', 'iki.id', '=', 'kref.id_iki');
         }
 
         if (!empty($cols['kt_tim_id'])) {
@@ -191,6 +354,11 @@ class PenugasanController extends Controller
             DB::raw('NULL as reminded_h1_hour_at'),
             'ta.created_at',
             'ta.updated_at',
+
+            $hasKtKegRef ? 'kref.id_iki' : DB::raw('NULL as id_iki'),
+            $hasKtKegRef ? 'iki.tahun as tahun_iki' : DB::raw('NULL as tahun_iki'),
+            $hasKtKegRef ? 'iki.rencana_kinerja' : DB::raw('NULL as rencana_kinerja'),
+            $hasKtKegRef ? 'iki.iki' : DB::raw('NULL as iki'),
 
             DB::raw("{$namaExpr} as nama_kegiatan"),
             DB::raw("{$uraianExpr} as uraian_kegiatan"),
@@ -265,40 +433,49 @@ class PenugasanController extends Controller
             if ($jenisFilter === '' || $jenisFilter === 'reguler') {
                 $queryReguler = DB::table('tb_penugasan as p')
                     ->join('tb_kegiatan as k', 'k.id', '=', 'p.kegiatan_id')
+                    ->leftJoin('tb_iki as iki', 'iki.id', '=', 'k.id_iki')
                     ->join('tb_tim as t', 't.id', '=', 'k.tim_id')
                     ->join('users as penerima', 'penerima.id', '=', 'p.ditugaskan_kepada')
-                    ->join('users as pemberi', 'pemberi.id', '=', 'p.ditugaskan_oleh')
-                    ->select(
-                        'p.id',
-                        DB::raw("'reguler' as jenis_penugasan"),
-                        'p.kegiatan_id',
-                        'p.ditugaskan_oleh',
-                        'p.ditugaskan_kepada',
-                        'p.status',
-                        'p.catatan_penugasan',
-                        'p.waktu_penugasan',
-                        'p.reminded_h1_day_at',
-                        'p.reminded_h1_hour_at',
-                        'p.created_at',
-                        'p.updated_at',
+                    ->join('users as pemberi', 'pemberi.id', '=', 'p.ditugaskan_oleh');
 
-                        'k.nama_kegiatan',
-                        'k.uraian_kegiatan',
-                        'k.lokasi',
-                        'k.tanggal_mulai',
-                        'k.tanggal_selesai',
-                        'k.volume_jam',
-                        'k.jam_mulai',
-                        'k.jam_selesai',
-                        'k.status as status_kegiatan',
-                        'k.status_dinas',
+                $rkChain = $this->applyIkiToRkKetuaJoins($queryReguler, 'iki');
 
-                        DB::raw('NULL as jumlah_hari'),
+                $queryReguler->select(array_merge([
+                    'p.id',
+                    DB::raw("'reguler' as jenis_penugasan"),
+                    'p.kegiatan_id',
+                    'p.ditugaskan_oleh',
+                    'p.ditugaskan_kepada',
+                    'p.status',
+                    'p.catatan_penugasan',
+                    'p.waktu_penugasan',
+                    'p.reminded_h1_day_at',
+                    'p.reminded_h1_hour_at',
+                    'p.created_at',
+                    'p.updated_at',
 
-                        't.nama_tim',
-                        'penerima.name as nama_pegawai',
-                        'pemberi.name as nama_pemberi_tugas'
-                    );
+                    'k.id_iki',
+                    'iki.tahun as tahun_iki',
+                    'iki.rencana_kinerja',
+                    'iki.iki',
+
+                    'k.nama_kegiatan',
+                    'k.uraian_kegiatan',
+                    'k.lokasi',
+                    'k.tanggal_mulai',
+                    'k.tanggal_selesai',
+                    'k.volume_jam',
+                    'k.jam_mulai',
+                    'k.jam_selesai',
+                    'k.status as status_kegiatan',
+                    'k.status_dinas',
+
+                    DB::raw('NULL as jumlah_hari'),
+
+                    't.nama_tim',
+                    'penerima.name as nama_pegawai',
+                    'pemberi.name as nama_pemberi_tugas'
+                ], $rkChain['selects']));
 
                 if ($role === 'ketua_tim') {
                     $queryReguler->where(function ($q) use ($user) {
@@ -317,13 +494,30 @@ class PenugasanController extends Controller
                     $queryReguler->where('p.status', $request->status);
                 }
 
+                if ($request->filled('tahun')) {
+                    $queryReguler->where('iki.tahun', $request->tahun);
+                }
+
+                if ($request->filled('id_rk_ketua') && $rkChain['joined_rk_ketua']) {
+                    $queryReguler->where('rkk.id_rk_ketua', $request->id_rk_ketua);
+                }
+
+                if ($request->filled('id_iku') && $rkChain['joined_rk_ketua']) {
+                    $queryReguler->where('rkk.id_iku', $request->id_iku);
+                }
+
                 if ($request->filled('search')) {
                     $search = $request->search;
-                    $queryReguler->where(function ($q) use ($search) {
+                    $queryReguler->where(function ($q) use ($search, $rkChain) {
                         $q->where('k.nama_kegiatan', 'like', "%{$search}%")
                             ->orWhere('k.lokasi', 'like', "%{$search}%")
                             ->orWhere('t.nama_tim', 'like', "%{$search}%")
-                            ->orWhere('penerima.name', 'like', "%{$search}%");
+                            ->orWhere('penerima.name', 'like', "%{$search}%")
+                            ->orWhere('iki.iki', 'like', "%{$search}%");
+
+                        if ($rkChain['joined_rk_ketua']) {
+                            $q->orWhere('rkk.rk_ketua', 'like', "%{$search}%");
+                        }
                     });
                 }
 
@@ -361,6 +555,10 @@ class PenugasanController extends Controller
                     } else {
                         $queryTranslok->where('ta.status', $request->status);
                     }
+                }
+
+                if ($request->filled('tahun') && !empty($cols['kt_kegiatan_id']) && Schema::hasTable('tb_kegiatan')) {
+                    $queryTranslok->where('iki.tahun', $request->tahun);
                 }
 
                 if ($request->filled('search')) {
@@ -405,7 +603,7 @@ class PenugasanController extends Controller
 
     /**
      * ======================================================
-     * DAFTAR PEGAWAI YANG TERSEDIA (ANGGOTA + KETUA TIM)
+     * DAFTAR PEGAWAI YANG TERSEDIA (ANGGOTA + KETUA TIM + FILTER RK/IKU)
      * ======================================================
      */
     public function pegawaiTersedia(Request $request)
@@ -466,7 +664,7 @@ class PenugasanController extends Controller
                 ], 403);
             }
 
-            $kandidatTim = DB::table('users as u')
+            $queryKandidat = DB::table('users as u')
                 ->where('u.status', 'aktif')
                 ->where(function ($q) use ($kegiatan, $tim) {
                     $q->where('u.id', $tim->ketua_id)
@@ -476,7 +674,15 @@ class PenugasanController extends Controller
                                 ->whereColumn('a.pegawai_id', 'u.id')
                                 ->where('a.tim_id', $kegiatan->tim_id);
                         });
-                })
+                });
+
+            // Filter hanya pegawai yang terelasi dengan IKI / RK dari kegiatan (jika ada)
+            $allowedPegawaiIds = $this->getAllowedPegawaiIdsByIki($kegiatan->id_iki ?? null);
+            if ($allowedPegawaiIds !== null) {
+                $queryKandidat->whereIn('u.id', $allowedPegawaiIds);
+            }
+
+            $kandidatTim = $queryKandidat
                 ->select(
                     'u.id',
                     'u.name'
@@ -640,6 +846,12 @@ class PenugasanController extends Controller
                     throw new \RuntimeException('BUKAN_ANGGOTA_TIM');
                 }
 
+                // Validasi tambahan: jika kegiatan memiliki IKI/RK yang terikat ke pegawai tertentu
+                $allowedPegawaiIds = $this->getAllowedPegawaiIdsByIki($kegiatan->id_iki ?? null);
+                if ($allowedPegawaiIds !== null && !in_array((int) $validated['ditugaskan_kepada'], $allowedPegawaiIds, true)) {
+                    throw new \RuntimeException('TIDAK_SESUAI_IKI');
+                }
+
                 $pegawai = DB::table('users')
                     ->where('id', $validated['ditugaskan_kepada'])
                     ->lockForUpdate()
@@ -720,6 +932,10 @@ class PenugasanController extends Controller
                     'Pengguna yang dipilih bukan anggota maupun ketua tim kegiatan tersebut.',
                     422
                 ],
+                'TIDAK_SESUAI_IKI' => [
+                    'Pegawai yang dipilih tidak termasuk dalam RK/IKU kegiatan ini.',
+                    422
+                ],
                 'PEGAWAI_TIDAK_DITEMUKAN' => [
                     'Pegawai tidak ditemukan.',
                     404
@@ -775,6 +991,7 @@ class PenugasanController extends Controller
                 ->select(
                     'p.*',
                     'k.tim_id',
+                    'k.id_iki',
                     'k.tanggal_mulai',
                     'k.tanggal_selesai',
                     'k.volume_jam',
@@ -868,6 +1085,14 @@ class PenugasanController extends Controller
                     return response()->json([
                         'success' => false,
                         'message' => 'Pengguna yang dipilih bukan anggota maupun ketua tim kegiatan tersebut.'
+                    ], 422);
+                }
+
+                $allowedPegawaiIds = $this->getAllowedPegawaiIdsByIki($penugasan->id_iki ?? null);
+                if ($allowedPegawaiIds !== null && !in_array((int) $validated['ditugaskan_kepada'], $allowedPegawaiIds, true)) {
+                    return response()->json([
+                        'success' => false,
+                        'message' => 'Pegawai yang dipilih tidak termasuk dalam RK/IKU kegiatan ini.'
                     ], 422);
                 }
 
@@ -1287,13 +1512,18 @@ class PenugasanController extends Controller
      */
     private function getDetailPenugasan($id)
     {
-        return DB::table('tb_penugasan as p')
+        $query = DB::table('tb_penugasan as p')
             ->join('tb_kegiatan as k', 'k.id', '=', 'p.kegiatan_id')
+            ->leftJoin('tb_iki as iki', 'iki.id', '=', 'k.id_iki')
             ->join('tb_tim as t', 't.id', '=', 'k.tim_id')
             ->join('users as penerima', 'penerima.id', '=', 'p.ditugaskan_kepada')
-            ->join('users as pemberi', 'pemberi.id', '=', 'p.ditugaskan_oleh')
+            ->join('users as pemberi', 'pemberi.id', '=', 'p.ditugaskan_oleh');
+
+        $rkChain = $this->applyIkiToRkKetuaJoins($query, 'iki');
+
+        return $query
             ->where('p.id', $id)
-            ->select(
+            ->select(array_merge([
                 'p.id',
                 DB::raw("'reguler' as jenis_penugasan"),
                 'p.kegiatan_id',
@@ -1306,6 +1536,11 @@ class PenugasanController extends Controller
                 'p.reminded_h1_hour_at',
                 'p.created_at',
                 'p.updated_at',
+
+                'k.id_iki',
+                'iki.tahun as tahun_iki',
+                'iki.rencana_kinerja',
+                'iki.iki',
 
                 'k.nama_kegiatan',
                 'k.uraian_kegiatan',
@@ -1324,7 +1559,7 @@ class PenugasanController extends Controller
                 't.ketua_id',
                 'penerima.name as nama_pegawai',
                 'pemberi.name as nama_pemberi_tugas'
-            )
+            ], $rkChain['selects']))
             ->first();
     }
 

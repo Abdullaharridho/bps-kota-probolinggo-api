@@ -142,6 +142,7 @@ Route::middleware('auth:sanctum')->group(function () {
     });
 
     Route::middleware('role:operator,ketua_tim')->group(function () {
+        Route::get('/rk-ketua', [KegiatanController::class, 'getRkKetua']);
         Route::post('/kegiatan', [KegiatanController::class, 'store']);
         Route::put('/kegiatan/{id}', [KegiatanController::class, 'update'])->whereNumber('id');
         Route::delete('/kegiatan/{id}', [KegiatanController::class, 'destroy'])->whereNumber('id');
@@ -166,6 +167,7 @@ Route::middleware('auth:sanctum')->group(function () {
     });
 
     Route::middleware('role:ketua_tim')->group(function () {
+        Route::get('/penugasan/iku-by-rk-ketua', [PenugasanController::class, 'getIkuByRkKetua']);
         Route::get('/penugasan/pegawai-tersedia', [PenugasanController::class, 'pegawaiTersedia']);
         Route::post('/penugasan', [PenugasanController::class, 'store']);
         Route::put('/penugasan/{id}', [PenugasanController::class, 'update'])->whereNumber('id');

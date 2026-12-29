@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\Validator as ValidatorInstance;
@@ -19,6 +20,162 @@ class KegiatanController extends Controller
         'non_dinas'
     ];
 
+    /**
+     * ======================================================
+     * HELPER DETEKSI NAMA KOLOM & JOIN BERANTAI
+     * tb_kegiatan -> tb_iki -> tb_rk_anggota -> tb_proyek -> tb_rk_ketua
+     * ======================================================
+     */
+    private function resolveColumn(string $table, array $candidates, ?string $default = null): ?string
+    {
+        if (!Schema::hasTable($table)) {
+            return $default;
+        }
+
+        $columns = Schema::getColumnListing($table);
+        foreach ($candidates as $candidate) {
+            if (in_array($candidate, $columns, true)) {
+                return $candidate;
+            }
+        }
+
+        return $default;
+    }
+
+    private function applyIkiChainJoins($query): array
+    {
+        $query->leftJoin('tb_iki', 'tb_kegiatan.id_iki', '=', 'tb_iki.id');
+
+        $hasRkAnggota = Schema::hasTable('tb_rk_anggota');
+        $hasProyek = Schema::hasTable('tb_proyek');
+        $hasRkKetua = Schema::hasTable('tb_rk_ketua');
+
+        $fkRkAnggota = $this->resolveColumn('tb_iki', ['id_rk_anggota', 'rk_anggota_id']);
+        $pkRkAnggota = $this->resolveColumn('tb_rk_anggota', ['id_rk_anggota', 'id'], 'id');
+
+        $fkProyek = $this->resolveColumn('tb_rk_anggota', ['id_proyek', 'proyek_id']);
+        $pkProyek = $this->resolveColumn('tb_proyek', ['id_proyek', 'id'], 'id');
+
+        $fkRkKetua = $this->resolveColumn('tb_proyek', ['id_rk_ketua', 'rk_ketua_id']);
+        $pkRkKetua = 'id_rk_ketua';
+
+        if ($hasRkAnggota && $fkRkAnggota) {
+            $query->leftJoin('tb_rk_anggota', "tb_iki.{$fkRkAnggota}", '=', "tb_rk_anggota.{$pkRkAnggota}");
+        }
+
+        if ($hasProyek && $hasRkAnggota && $fkRkAnggota && $fkProyek) {
+            $query->leftJoin('tb_proyek', "tb_rk_anggota.{$fkProyek}", '=', "tb_proyek.{$pkProyek}");
+        }
+
+        if ($hasRkKetua && $hasProyek && $fkProyek && $fkRkKetua) {
+            $query->leftJoin('tb_rk_ketua', "tb_proyek.{$fkRkKetua}", '=', "tb_rk_ketua.{$pkRkKetua}");
+        }
+
+        $joinedRkKetua = ($hasRkKetua && $hasProyek && $fkProyek && $fkRkKetua);
+        $joinedProyek = ($hasProyek && $hasRkAnggota && $fkRkAnggota && $fkProyek);
+        $joinedRkAnggota = ($hasRkAnggota && $fkRkAnggota);
+
+        return [
+            'joined_rk_ketua' => $joinedRkKetua,
+            'selects' => [
+                $joinedRkKetua ? 'tb_rk_ketua.id_rk_ketua' : DB::raw('NULL as id_rk_ketua'),
+                $joinedRkKetua ? 'tb_rk_ketua.kd_rk_ketua' : DB::raw('NULL as kd_rk_ketua'),
+                $joinedRkKetua ? 'tb_rk_ketua.rk_ketua' : DB::raw('NULL as rk_ketua'),
+                $joinedProyek ? "tb_proyek.{$pkProyek} as id_proyek" : DB::raw('NULL as id_proyek'),
+                ($joinedProyek && ($col = $this->resolveColumn('tb_proyek', ['nama_proyek', 'proyek', 'nama'])))
+                    ? "tb_proyek.{$col} as nama_proyek"
+                    : DB::raw('NULL as nama_proyek'),
+                $joinedRkAnggota ? "tb_rk_anggota.{$pkRkAnggota} as id_rk_anggota" : DB::raw('NULL as id_rk_anggota'),
+                ($joinedRkAnggota && ($col = $this->resolveColumn('tb_rk_anggota', ['nama_rk_anggota', 'rk_anggota', 'rencana_kinerja', 'nama'])))
+                    ? "tb_rk_anggota.{$col} as rk_anggota"
+                    : DB::raw('NULL as rk_anggota'),
+            ],
+        ];
+    }
+
+    /**
+     * ======================================================
+     * DROPDOWN RK KETUA (BERDASARKAN TIM / KETUA & TAHUN)
+     * ======================================================
+     */
+    public function getRkKetua(Request $request)
+    {
+        try {
+            $user = $request->user();
+
+            if (!$user || !in_array($user->role, ['super_admin', 'operator', 'ketua_tim', 'pimpinan'])) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Anda tidak memiliki akses untuk melihat RK Ketua.'
+                ], 403);
+            }
+
+            $query = DB::table('tb_rk_ketua')
+                ->select(
+                    'id_rk_ketua',
+                    'id_iku',
+                    'kd_rk_ketua',
+                    'rk_ketua',
+                    'tim_id',
+                    'ketua_id',
+                    'tahun'
+                );
+
+            // Jika ketua_tim, tampilkan RK Ketua milik timnya / dirinya sendiri
+            if ($user->role === 'ketua_tim') {
+                $timId = $this->getTimKetua($user->id);
+
+                $query->where(function ($q) use ($user, $timId) {
+                    $q->where('ketua_id', $user->id);
+                    if ($timId) {
+                        $q->orWhere('tim_id', $timId);
+                    }
+                });
+            }
+
+            // Jika operator/admin mengirim parameter tim_id
+            if ($request->filled('tim_id')) {
+                $query->where('tim_id', $request->tim_id);
+            }
+
+            // Filter tahun (default tahun berjalan jika tidak dikirim)
+            $tahun = $request->filled('tahun') ? $request->tahun : date('Y');
+            $query->where('tahun', $tahun);
+
+            // Pencarian opsional
+            if ($request->filled('search')) {
+                $search = $request->search;
+                $query->where(function ($q) use ($search) {
+                    $q->where('rk_ketua', 'like', "%{$search}%")
+                      ->orWhere('kd_rk_ketua', 'like', "%{$search}%");
+                });
+            }
+
+            $data = $query
+                ->orderBy('kd_rk_ketua', 'asc')
+                ->get();
+
+            return response()->json([
+                'success' => true,
+                'message' => 'Daftar RK Ketua berhasil diambil.',
+                'data' => $data
+            ], 200);
+
+        } catch (Throwable $e) {
+            report($e);
+
+            return response()->json([
+                'success' => false,
+                'message' => 'Terjadi kesalahan saat mengambil data RK Ketua.'
+            ], 500);
+        }
+    }
+
+    /**
+     * ======================================================
+     * DAFTAR KEGIATAN
+     * ======================================================
+     */
     public function index(Request $request)
     {
         try {
@@ -31,23 +188,29 @@ class KegiatanController extends Controller
                 ], 403);
             }
 
-            $query = DB::table('tb_kegiatan')
-                ->select(
-                    'id',
-                    'tim_id',
-                    'nama_kegiatan',
-                    'uraian_kegiatan',
-                    'lokasi',
-                    'tanggal_mulai',
-                    'tanggal_selesai',
-                    'volume_jam',
-                    'jam_mulai',
-                    'jam_selesai',
-                    'status',
-                    'status_dinas',
-                    'created_at',
-                    'updated_at'
-                );
+            $query = DB::table('tb_kegiatan');
+            $chain = $this->applyIkiChainJoins($query);
+
+            $query->select(array_merge([
+                'tb_kegiatan.id',
+                'tb_kegiatan.tim_id',
+                'tb_kegiatan.id_iki',
+                'tb_iki.tahun as tahun_iki',
+                'tb_iki.rencana_kinerja',
+                'tb_iki.iki',
+                'tb_kegiatan.nama_kegiatan',
+                'tb_kegiatan.uraian_kegiatan',
+                'tb_kegiatan.lokasi',
+                'tb_kegiatan.tanggal_mulai',
+                'tb_kegiatan.tanggal_selesai',
+                'tb_kegiatan.volume_jam',
+                'tb_kegiatan.jam_mulai',
+                'tb_kegiatan.jam_selesai',
+                'tb_kegiatan.status',
+                'tb_kegiatan.status_dinas',
+                'tb_kegiatan.created_at',
+                'tb_kegiatan.updated_at'
+            ], $chain['selects']));
 
             // Ketua tim hanya melihat kegiatan tim sendiri.
             if ($user->role === 'ketua_tim') {
@@ -60,12 +223,12 @@ class KegiatanController extends Controller
                     ], 403);
                 }
 
-                $query->where('tim_id', $timId);
+                $query->where('tb_kegiatan.tim_id', $timId);
             }
 
             // Pegawai melihat kegiatan yang ditugaskan kepadanya.
             if ($user->role === 'pegawai') {
-                $query->whereIn('id', function ($sub) use ($user) {
+                $query->whereIn('tb_kegiatan.id', function ($sub) use ($user) {
                     $sub->select('kegiatan_id')
                         ->from('tb_penugasan')
                         ->where('ditugaskan_kepada', $user->id);
@@ -76,26 +239,46 @@ class KegiatanController extends Controller
             if ($request->filled('search')) {
                 $search = $request->search;
 
-                $query->where(function ($q) use ($search) {
-                    $q->where('nama_kegiatan', 'like', "%{$search}%")
-                        ->orWhere('uraian_kegiatan', 'like', "%{$search}%")
-                        ->orWhere('lokasi', 'like', "%{$search}%");
+                $query->where(function ($q) use ($search, $chain) {
+                    $q->where('tb_kegiatan.nama_kegiatan', 'like', "%{$search}%")
+                        ->orWhere('tb_kegiatan.uraian_kegiatan', 'like', "%{$search}%")
+                        ->orWhere('tb_kegiatan.lokasi', 'like', "%{$search}%")
+                        ->orWhere('tb_iki.iki', 'like', "%{$search}%");
+
+                    if ($chain['joined_rk_ketua']) {
+                        $q->orWhere('tb_rk_ketua.rk_ketua', 'like', "%{$search}%");
+                    }
                 });
             }
 
             // Filter status.
             if ($request->filled('status')) {
-                $query->where('status', $request->status);
+                $query->where('tb_kegiatan.status', $request->status);
             }
 
             // Filter status dinas.
             if ($request->filled('status_dinas')) {
-                $query->where('status_dinas', $request->status_dinas);
+                $query->where('tb_kegiatan.status_dinas', $request->status_dinas);
+            }
+
+            // Filter IKI.
+            if ($request->filled('id_iki')) {
+                $query->where('tb_kegiatan.id_iki', $request->id_iki);
+            }
+
+            // Filter RK Ketua.
+            if ($request->filled('id_rk_ketua') && $chain['joined_rk_ketua']) {
+                $query->where('tb_rk_ketua.id_rk_ketua', $request->id_rk_ketua);
+            }
+
+            // Filter Tahun IKI.
+            if ($request->filled('tahun')) {
+                $query->where('tb_iki.tahun', $request->tahun);
             }
 
             $data = $query
-                ->orderBy('tanggal_mulai', 'desc')
-                ->orderBy('created_at', 'desc')
+                ->orderBy('tb_kegiatan.tanggal_mulai', 'desc')
+                ->orderBy('tb_kegiatan.created_at', 'desc')
                 ->get();
 
             return response()->json([
@@ -131,8 +314,16 @@ class KegiatanController extends Controller
                 ], 403);
             }
 
-            $query = DB::table('tb_kegiatan')
-                ->where('id', $id);
+            $query = DB::table('tb_kegiatan');
+            $chain = $this->applyIkiChainJoins($query);
+
+            $query->select(array_merge([
+                'tb_kegiatan.*',
+                'tb_iki.tahun as tahun_iki',
+                'tb_iki.rencana_kinerja',
+                'tb_iki.iki'
+            ], $chain['selects']))
+            ->where('tb_kegiatan.id', $id);
 
             if ($user->role === 'ketua_tim') {
                 $timId = $this->getTimKetua($user->id);
@@ -144,11 +335,11 @@ class KegiatanController extends Controller
                     ], 403);
                 }
 
-                $query->where('tim_id', $timId);
+                $query->where('tb_kegiatan.tim_id', $timId);
             }
 
             if ($user->role === 'pegawai') {
-                $query->whereIn('id', function ($sub) use ($user) {
+                $query->whereIn('tb_kegiatan.id', function ($sub) use ($user) {
                     $sub->select('kegiatan_id')
                         ->from('tb_penugasan')
                         ->where('ditugaskan_kepada', $user->id);
@@ -230,6 +421,7 @@ class KegiatanController extends Controller
 
             $id = DB::table('tb_kegiatan')->insertGetId([
                 'tim_id' => $validated['tim_id'],
+                'id_iki' => $validated['id_iki'] ?? null,
                 'nama_kegiatan' => $validated['nama_kegiatan'],
                 'uraian_kegiatan' => $validated['uraian_kegiatan'] ?? null,
                 'lokasi' => $validated['lokasi'],
@@ -244,8 +436,16 @@ class KegiatanController extends Controller
                 'updated_at' => $now
             ]);
 
-            $kegiatan = DB::table('tb_kegiatan')
-                ->where('id', $id)
+            $kegiatanQuery = DB::table('tb_kegiatan');
+            $chain = $this->applyIkiChainJoins($kegiatanQuery);
+            $kegiatan = $kegiatanQuery
+                ->select(array_merge([
+                    'tb_kegiatan.*',
+                    'tb_iki.tahun as tahun_iki',
+                    'tb_iki.rencana_kinerja',
+                    'tb_iki.iki'
+                ], $chain['selects']))
+                ->where('tb_kegiatan.id', $id)
                 ->first();
 
             // Kirim notifikasi WhatsApp ke Ketua Tim jika input berasal dari Operator
@@ -288,8 +488,6 @@ class KegiatanController extends Controller
 
             $query = DB::table('tb_kegiatan')
                 ->where('id', $id);
-
-            $timIdKetua = null;
 
             if ($user->role === 'ketua_tim') {
                 $timIdKetua = $this->getTimKetua($user->id);
@@ -352,6 +550,11 @@ class KegiatanController extends Controller
                 $updateData['status_dinas'] = $validated['status_dinas'];
             }
 
+            // IKI hanya diubah jika dikirim.
+            if (array_key_exists('id_iki', $validated)) {
+                $updateData['id_iki'] = $validated['id_iki'];
+            }
+
             // Tim hanya dapat diganti oleh operator.
             if ($user->role === 'operator' && array_key_exists('tim_id', $validated)) {
                 $updateData['tim_id'] = $validated['tim_id'];
@@ -361,8 +564,16 @@ class KegiatanController extends Controller
                 ->where('id', $id)
                 ->update($updateData);
 
-            $data = DB::table('tb_kegiatan')
-                ->where('id', $id)
+            $dataQuery = DB::table('tb_kegiatan');
+            $chain = $this->applyIkiChainJoins($dataQuery);
+            $data = $dataQuery
+                ->select(array_merge([
+                    'tb_kegiatan.*',
+                    'tb_iki.tahun as tahun_iki',
+                    'tb_iki.rencana_kinerja',
+                    'tb_iki.iki'
+                ], $chain['selects']))
+                ->where('tb_kegiatan.id', $id)
                 ->first();
 
             // Kirim notifikasi WhatsApp jika Operator mengubah tim kegiatan
@@ -516,7 +727,6 @@ class KegiatanController extends Controller
 
         $namaTimBaru = $timBaru ? $timBaru->nama_tim : 'Tim lain';
 
-        // 1. Kirim pesan ke Ketua Tim sebelumnya
         if ($timLama && !empty($timLama->no_hp)) {
             $pesanTimLama = "*PEMBERITAHUAN PENGALIHAN KEGIATAN*\n\n"
                 . "Halo *{$timLama->nama_ketua}* (Ketua {$timLama->nama_tim}),\n"
@@ -529,7 +739,6 @@ class KegiatanController extends Controller
             $this->sendWhatsApp($timLama->no_hp, $pesanTimLama);
         }
 
-        // 2. Kirim pesan ke Ketua Tim pengganti (yang baru)
         if ($timBaru && !empty($timBaru->no_hp)) {
             $pesanTimBaru = "*PEMBERITAHUAN KEGIATAN DIALIHKAN*\n\n"
                 . "Halo *{$timBaru->nama_ketua}* (Ketua {$timBaru->nama_tim}),\n"
@@ -554,7 +763,6 @@ class KegiatanController extends Controller
                 return;
             }
 
-            // Normalisasi nomor HP (hapus karakter non-angka, ubah awalan 0 menjadi 62)
             $nomor = preg_replace('/[^0-9]/', '', $target);
             if (str_starts_with($nomor, '0')) {
                 $nomor = '62' . substr($nomor, 1);
@@ -595,6 +803,12 @@ class KegiatanController extends Controller
                         'integer',
                         'exists:tb_tim,id'
                     ],
+
+                'id_iki' => [
+                    'nullable',
+                    'integer',
+                    'exists:tb_iki,id'
+                ],
 
                 'nama_kegiatan' => [
                     'required',
@@ -657,6 +871,9 @@ class KegiatanController extends Controller
                 'tim_id.integer' => 'Tim tidak valid.',
                 'tim_id.exists' => 'Tim yang dipilih tidak ditemukan.',
 
+                'id_iki.integer' => 'IKI tidak valid.',
+                'id_iki.exists' => 'IKI yang dipilih tidak ditemukan.',
+
                 'nama_kegiatan.required' => 'Nama kegiatan wajib diisi.',
                 'nama_kegiatan.string' => 'Nama kegiatan harus berupa teks.',
                 'nama_kegiatan.max' => 'Nama kegiatan maksimal 255 karakter.',
@@ -687,7 +904,6 @@ class KegiatanController extends Controller
             ]
         );
 
-        // Validasi tambahan berdasarkan volume jam.
         $validator->after(function (ValidatorInstance $validator) {
             $data = $validator->getData();
 
@@ -700,8 +916,6 @@ class KegiatanController extends Controller
 
             $volumeJam = (float) $data['volume_jam'];
 
-            // Jika volume kurang dari 8 jam,
-            // jam mulai dan jam selesai wajib diisi.
             if ($volumeJam < 8) {
                 if (empty($data['jam_mulai'])) {
                     $validator->errors()->add(

@@ -24,6 +24,7 @@ class LaporanKegiatanController extends Controller
             ->join('tb_kegiatan as k', function ($join) {
                 $join->on('k.id', '=', DB::raw('COALESCE(p.kegiatan_id, ta.kegiatan_id)'));
             })
+            ->leftJoin('tb_iki as iki', 'iki.id', '=', 'k.id_iki')
             ->join('users as u', 'u.id', '=', 'l.dilaporkan_oleh')
             ->select(
                 'l.id',
@@ -39,6 +40,10 @@ class LaporanKegiatanController extends Controller
                 'p.ditugaskan_oleh',
                 DB::raw('COALESCE(p.status, ta.status) as status_penugasan'),
                 'k.id as kegiatan_id',
+                'k.id_iki',
+                'iki.tahun as tahun_iki',
+                'iki.rencana_kinerja',
+                'iki.iki',
                 'k.nama_kegiatan',
                 'k.lokasi',
                 'k.tanggal_mulai',
@@ -59,6 +64,14 @@ class LaporanKegiatanController extends Controller
 
         if ($request->filled('translok_alokasi_id')) {
             $query->where('l.translok_alokasi_id', $request->translok_alokasi_id);
+        }
+
+        if ($request->filled('id_iki')) {
+            $query->where('k.id_iki', $request->id_iki);
+        }
+
+        if ($request->filled('tahun')) {
+            $query->where('iki.tahun', $request->tahun);
         }
 
         $laporan = $query
@@ -87,6 +100,7 @@ class LaporanKegiatanController extends Controller
             ->join('tb_kegiatan as k', function ($join) {
                 $join->on('k.id', '=', DB::raw('COALESCE(p.kegiatan_id, ta.kegiatan_id)'));
             })
+            ->leftJoin('tb_iki as iki', 'iki.id', '=', 'k.id_iki')
             ->join('users as u', 'u.id', '=', 'l.dilaporkan_oleh')
             ->where('l.id', $id)
             ->select(
@@ -97,6 +111,10 @@ class LaporanKegiatanController extends Controller
                 DB::raw('COALESCE(p.status, ta.status) as status_penugasan'),
                 'k.id as kegiatan_id',
                 'k.tim_id',
+                'k.id_iki',
+                'iki.tahun as tahun_iki',
+                'iki.rencana_kinerja',
+                'iki.iki',
                 'k.nama_kegiatan',
                 'k.uraian_kegiatan',
                 'k.lokasi',
@@ -1034,6 +1052,7 @@ class LaporanKegiatanController extends Controller
             ->join('tb_kegiatan as k', function ($join) {
                 $join->on('k.id', '=', DB::raw('COALESCE(p.kegiatan_id, ta.kegiatan_id)'));
             })
+            ->leftJoin('tb_iki as iki', 'iki.id', '=', 'k.id_iki')
             ->join('users as u', 'u.id', '=', 'l.dilaporkan_oleh')
             ->where('l.id', $id)
             ->select(
@@ -1043,6 +1062,10 @@ class LaporanKegiatanController extends Controller
                 'p.ditugaskan_oleh',
                 DB::raw('COALESCE(p.status, ta.status) as status_penugasan'),
                 'k.id as kegiatan_id',
+                'k.id_iki',
+                'iki.tahun as tahun_iki',
+                'iki.rencana_kinerja',
+                'iki.iki',
                 'k.nama_kegiatan',
                 'k.uraian_kegiatan',
                 'k.lokasi',
