@@ -44,22 +44,58 @@ class KegiatanController extends Controller
 
     /**
      * ======================================================
-     * HELPER CARI ID_IKI OTOMATIS DARI ID_RK_KETUA
+     * HELPER CARI SEMUA ID_IKI OTOMATIS DARI ID_RK_KETUA
      * tb_iki -> tb_proyek -> tb_rk_ketua
      * ======================================================
      */
-    private function resolveIdIkiFromRkKetua($idRkKetua): ?int
+    private function resolveIdIkisFromRkKetua($idRkKetua): array
     {
         if (empty($idRkKetua)) {
-            return null;
+            return [];
         }
 
-        $idIki = DB::table('tb_iki')
+        return DB::table('tb_iki')
             ->join('tb_proyek', 'tb_iki.id_proyek', '=', 'tb_proyek.id_proyek')
             ->where('tb_proyek.id_rk_ketua', $idRkKetua)
-            ->value('tb_iki.id');
+            ->pluck('tb_iki.id')
+            ->map(fn ($id) => (int) $id)
+            ->toArray();
+    }
 
-        return $idIki ? (int) $idIki : null;
+    /**
+     * ======================================================
+     * HELPER SINKRONISASI STATUS TB_IKI
+     * - Tidak ada kegiatan -> 'draft'
+     * - Masih ada kegiatan belum selesai -> 'proses'
+     * - Semua kegiatan sudah selesai -> 'selesai'
+     * ======================================================
+     */
+    private function perbaruiStatusIki(?int $idIki): void
+    {
+        if (empty($idIki)) {
+            return;
+        }
+
+        $totalKegiatan = DB::table('tb_kegiatan')
+            ->where('id_iki', $idIki)
+            ->count();
+
+        if ($totalKegiatan === 0) {
+            $statusBaru = 'draft';
+        } else {
+            $masihAdaBelumSelesai = DB::table('tb_kegiatan')
+                ->where('id_iki', $idIki)
+                ->where('status', '!=', 'selesai')
+                ->exists();
+
+            $statusBaru = $masihAdaBelumSelesai ? 'proses' : 'selesai';
+        }
+
+        DB::table('tb_iki')
+            ->where('id', $idIki)
+            ->update([
+                'status' => $statusBaru,
+            ]);
     }
 
     private function applyIkiChainJoins($query): array
@@ -439,35 +475,52 @@ class KegiatanController extends Controller
             $validated = $validator->validated();
             $now = now();
 
-            // Jika id_iki kosong tapi id_rk_ketua dikirim, cari id_iki otomatis dari relasi
-            $idIki = $validated['id_iki'] ?? null;
-            if (empty($idIki) && !empty($validated['id_rk_ketua'])) {
-                $idIki = $this->resolveIdIkiFromRkKetua($validated['id_rk_ketua']);
+            // Tentukan daftar id_iki yang akan dibuatkan kegiatan
+            $idIkiList = [];
+            if (!empty($validated['id_iki'])) {
+                $idIkiList = [(int) $validated['id_iki']];
+            } elseif (!empty($validated['id_rk_ketua'])) {
+                $idIkiList = $this->resolveIdIkisFromRkKetua($validated['id_rk_ketua']);
             }
 
-            $insertData = [
-                'tim_id' => $validated['tim_id'],
-                'id_iki' => $idIki,
-                'nama_kegiatan' => $validated['nama_kegiatan'],
-                'uraian_kegiatan' => $validated['uraian_kegiatan'] ?? null,
-                'lokasi' => $validated['lokasi'],
-                'tanggal_mulai' => $validated['tanggal_mulai'],
-                'tanggal_selesai' => $validated['tanggal_selesai'],
-                'volume_jam' => $validated['volume_jam'],
-                'jam_mulai' => $validated['jam_mulai'] ?? null,
-                'jam_selesai' => $validated['jam_selesai'] ?? null,
-                'status_dinas' => $validated['status_dinas'],
-                'status' => 'baru',
-                'created_at' => $now,
-                'updated_at' => $now
-            ];
-
-            if (Schema::hasColumn('tb_kegiatan', 'tahun')) {
-                $insertData['tahun'] = (int) date('Y', strtotime($validated['tanggal_mulai']));
+            // Jika ternyata tidak ada IKI sama sekali, tetap insert 1 kegiatan dengan id_iki null
+            if (empty($idIkiList)) {
+                $idIkiList = [null];
             }
 
-            $id = DB::table('tb_kegiatan')->insertGetId($insertData);
+            $insertedIds = [];
+            foreach ($idIkiList as $idIki) {
+                $insertData = [
+                    'tim_id' => $validated['tim_id'],
+                    'id_iki' => $idIki,
+                    'nama_kegiatan' => $validated['nama_kegiatan'],
+                    'uraian_kegiatan' => $validated['uraian_kegiatan'] ?? null,
+                    'lokasi' => $validated['lokasi'],
+                    'tanggal_mulai' => $validated['tanggal_mulai'],
+                    'tanggal_selesai' => $validated['tanggal_selesai'],
+                    'volume_jam' => $validated['volume_jam'],
+                    'jam_mulai' => $validated['jam_mulai'] ?? null,
+                    'jam_selesai' => $validated['jam_selesai'] ?? null,
+                    'status_dinas' => $validated['status_dinas'],
+                    'status' => 'baru',
+                    'created_at' => $now,
+                    'updated_at' => $now
+                ];
 
+                if (Schema::hasColumn('tb_kegiatan', 'tahun')) {
+                    $insertData['tahun'] = (int) date('Y', strtotime($validated['tanggal_mulai']));
+                }
+
+                $newId = DB::table('tb_kegiatan')->insertGetId($insertData);
+                $insertedIds[] = $newId;
+
+                // Perbarui status tb_iki menjadi 'proses' (atau sesuai kondisi kegiatan)
+                if (!empty($idIki)) {
+                    $this->perbaruiStatusIki((int) $idIki);
+                }
+            }
+
+            // Ambil data kegiatan pertama sebagai response (tetap kompatibel dengan model Android)
             $kegiatanQuery = DB::table('tb_kegiatan');
             $chain = $this->applyIkiChainJoins($kegiatanQuery);
             $kegiatan = $kegiatanQuery
@@ -477,17 +530,19 @@ class KegiatanController extends Controller
                     'tb_iki.rencana_kinerja',
                     'tb_iki.iki'
                 ], $chain['selects']))
-                ->where('tb_kegiatan.id', $id)
+                ->where('tb_kegiatan.id', $insertedIds[0])
                 ->first();
 
             // Kirim notifikasi WhatsApp ke Ketua Tim jika input berasal dari Operator
-            if ($user->role === 'operator') {
+            if ($user->role === 'operator' && $kegiatan) {
                 $this->notifyTimKegiatanBaru($kegiatan);
             }
 
             return response()->json([
                 'success' => true,
-                'message' => 'Kegiatan berhasil ditambahkan.',
+                'message' => count($insertedIds) > 1
+                    ? count($insertedIds) . ' kegiatan berhasil ditambahkan untuk semua anggota RK Ketua.'
+                    : 'Kegiatan berhasil ditambahkan.',
                 'data' => $kegiatan
             ], 201);
 
@@ -543,8 +598,9 @@ class KegiatanController extends Controller
                 ], 404);
             }
 
-            // Simpan ID tim lama sebelum diubah
+            // Simpan ID tim lama dan ID IKI lama sebelum diubah
             $timIdLama = $kegiatan->tim_id;
+            $idIkiLama = $kegiatan->id_iki;
 
             // Ketua tim selalu mempertahankan tim kegiatan sebelumnya.
             if ($user->role === 'ketua_tim') {
@@ -590,7 +646,8 @@ class KegiatanController extends Controller
             if (array_key_exists('id_iki', $validated) && !empty($validated['id_iki'])) {
                 $updateData['id_iki'] = $validated['id_iki'];
             } elseif (array_key_exists('id_rk_ketua', $validated)) {
-                $updateData['id_iki'] = $this->resolveIdIkiFromRkKetua($validated['id_rk_ketua']);
+                $ikiList = $this->resolveIdIkisFromRkKetua($validated['id_rk_ketua']);
+                $updateData['id_iki'] = $ikiList[0] ?? null;
             } elseif (array_key_exists('id_iki', $validated)) {
                 $updateData['id_iki'] = $validated['id_iki'];
             }
@@ -603,6 +660,16 @@ class KegiatanController extends Controller
             DB::table('tb_kegiatan')
                 ->where('id', $id)
                 ->update($updateData);
+
+            // Sinkronkan status IKI lama dan baru jika berubah
+            $idIkiSekarang = array_key_exists('id_iki', $updateData) ? $updateData['id_iki'] : $idIkiLama;
+
+            if (!empty($idIkiLama) && (int) $idIkiLama !== (int) $idIkiSekarang) {
+                $this->perbaruiStatusIki((int) $idIkiLama);
+            }
+            if (!empty($idIkiSekarang)) {
+                $this->perbaruiStatusIki((int) $idIkiSekarang);
+            }
 
             $dataQuery = DB::table('tb_kegiatan');
             $chain = $this->applyIkiChainJoins($dataQuery);
@@ -691,9 +758,16 @@ class KegiatanController extends Controller
                 ], 409);
             }
 
+            $idIki = $kegiatan->id_iki;
+
             DB::table('tb_kegiatan')
                 ->where('id', $id)
                 ->delete();
+
+            // Jika tidak ada lagi kegiatan pada IKI tersebut, status otomatis kembali ke 'draft'
+            if (!empty($idIki)) {
+                $this->perbaruiStatusIki((int) $idIki);
+            }
 
             return response()->json([
                 'success' => true,
