@@ -133,6 +133,7 @@ class PenugasanController extends Controller
     /**
      * ======================================================
      * HELPER AMBIL DAFTAR ID PEGAWAI YANG TERELASI DENGAN IKI/RK
+     * Mengambil SEMUA user_id yang berada di id_rk_ketua / id_proyek yang sama
      * ======================================================
      */
     private function getAllowedPegawaiIdsByIki($idIki): ?array
@@ -146,34 +147,60 @@ class PenugasanController extends Controller
             return null;
         }
 
-        // 1. Cek langsung apakah tb_iki punya kolom user/pegawai
-        $directUserCol = $this->resolveColumn('tb_iki', [
+        $userCol = $this->resolveColumn('tb_iki', [
             'user_id',
             'pegawai_id',
             'id_user',
             'id_pegawai',
         ]);
 
-        if ($directUserCol && !empty($iki->{$directUserCol})) {
-            return [(int) $iki->{$directUserCol}];
+        // 1. Cari id_rk_ketua dari tb_iki -> tb_proyek -> tb_rk_ketua
+        if ($userCol && Schema::hasTable('tb_proyek') && !empty($iki->id_proyek)) {
+            $idRkKetua = DB::table('tb_proyek')
+                ->where('id_proyek', $iki->id_proyek)
+                ->value('id_rk_ketua');
+
+            if (!empty($idRkKetua)) {
+                $ids = DB::table('tb_iki as i')
+                    ->join('tb_proyek as p', 'p.id_proyek', '=', 'i.id_proyek')
+                    ->where('p.id_rk_ketua', $idRkKetua)
+                    ->whereNotNull("i.{$userCol}")
+                    ->pluck("i.{$userCol}")
+                    ->map(fn ($v) => (int) $v)
+                    ->unique()
+                    ->values()
+                    ->all();
+
+                if (!empty($ids)) {
+                    return $ids;
+                }
+            }
+
+            // Fallback: ambil semua user_id di id_proyek yang sama
+            $idsProyek = DB::table('tb_iki')
+                ->where('id_proyek', $iki->id_proyek)
+                ->whereNotNull($userCol)
+                ->pluck($userCol)
+                ->map(fn ($v) => (int) $v)
+                ->unique()
+                ->values()
+                ->all();
+
+            if (!empty($idsProyek)) {
+                return $idsProyek;
+            }
         }
 
-        // 2. Cek apakah tb_iki terelasi ke tb_rk_anggota (misal via id_rk_anggota / rk_anggota_id)
+        // 2. Fallback: cek langsung kolom user/pegawai di tb_iki
+        if ($userCol && !empty($iki->{$userCol})) {
+            return [(int) $iki->{$userCol}];
+        }
+
+        // 3. Fallback: cek relasi tb_iki -> tb_rk_anggota
         if (Schema::hasTable('tb_rk_anggota')) {
-            $fkRkAnggota = $this->resolveColumn('tb_iki', [
-                'id_rk_anggota',
-                'rk_anggota_id',
-            ]);
-            $rkAnggotaUserCol = $this->resolveColumn('tb_rk_anggota', [
-                'user_id',
-                'pegawai_id',
-                'id_user',
-                'id_pegawai',
-            ]);
-            $rkAnggotaPkCol = $this->resolveColumn('tb_rk_anggota', [
-                'id',
-                'id_rk_anggota',
-            ], 'id');
+            $fkRkAnggota = $this->resolveColumn('tb_iki', ['id_rk_anggota', 'rk_anggota_id']);
+            $rkAnggotaUserCol = $this->resolveColumn('tb_rk_anggota', ['user_id', 'pegawai_id', 'id_user', 'id_pegawai']);
+            $rkAnggotaPkCol = $this->resolveColumn('tb_rk_anggota', ['id', 'id_rk_anggota'], 'id');
 
             if ($fkRkAnggota && $rkAnggotaUserCol && !empty($iki->{$fkRkAnggota})) {
                 $ids = DB::table('tb_rk_anggota')
@@ -191,7 +218,6 @@ class PenugasanController extends Controller
             }
         }
 
-        // Jika tidak ada relasi khusus, return null (fallback ke alur lama: seluruh anggota tim)
         return null;
     }
 
