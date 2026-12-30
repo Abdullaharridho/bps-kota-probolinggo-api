@@ -104,7 +104,7 @@ Route::middleware('auth:sanctum')->group(function () {
     // KHUSUS SUPER ADMIN
     // ==================================================
 
-    Route::middleware('role:super_admin')->group(function () {
+    Route::middleware('role:super_admin,pimpinan')->group(function () {
         Route::get('/jabatan', [SuperAdminController::class, 'getJabatan']);
 
         Route::get('/users', [SuperAdminController::class, 'index']);
